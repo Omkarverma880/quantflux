@@ -631,6 +631,12 @@ export const api = {
   casStop: () => request('/index-strategy/cas-game/stop', { method: 'POST' }),
   casHuntNow: () => request('/index-strategy/cas-game/hunt-now', { method: 'POST' }),
 
+  oiAutoDesk: () => request('/index-strategy/oi-lab/autotrade/desk'),
+  oiAutoConfig: (updates) => request('/index-strategy/oi-lab/autotrade/config', { method: 'POST', body: JSON.stringify({ updates: updates || {} }) }),
+  oiAutoPositions: (day) => request(`/index-strategy/oi-lab/autotrade/positions${day ? `?day=${encodeURIComponent(day)}` : ''}`),
+  oiAutoSquareoff: (id) => request(`/index-strategy/oi-lab/autotrade/positions/${id}/squareoff`, { method: 'POST' }),
+  oiAutoBacktest: (config) => request('/index-strategy/oi-lab/autotrade/backtest', { method: 'POST', body: JSON.stringify({ config: config || {} }) }),
+  oiAutoBacktestJob: (id) => request(`/index-strategy/oi-lab/autotrade/backtest/${id}`),
   oiBiasMeta: () => request('/index-strategy/oi-lab/bias-tape/meta'),
   oiBiasSessions: (index) => request(`/index-strategy/oi-lab/bias-tape/sessions?index=${encodeURIComponent(index || 'NIFTY')}`),
   oiBiasSeries: (index, day, timeframe) => request(`/index-strategy/oi-lab/bias-tape/series?index=${encodeURIComponent(index || 'NIFTY')}`

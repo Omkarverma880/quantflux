@@ -1413,3 +1413,82 @@ class OIBiasTick(Base):
         UniqueConstraint("index_key", "trading_date", "minute", name="uq_oi_bias_tick_slot"),
         Index("idx_oi_bias_tick_lookup", "index_key", "trading_date", "minute"),
     )
+
+
+class OIAutoPosition(Base):
+    """One automatic option position opened from the OI Lab bias score.
+
+    Positions are held across days (BTST until the target fills or the contract expires), so
+    every piece of state lives here rather than in memory: a restart, a reconnect or a crash
+    re-reads this table and carries on exactly where it stopped.
+
+    ``(user_id, index_key, side, signal_date)`` is unique. That is the rule "one call and one
+    put per index per day" enforced by the database itself, so no amount of loop re-entry or
+    duplicate ticks can open a second position for the same side on the same day. A failed or
+    rejected attempt reuses the same row and counts in ``entry_attempts``.
+
+    ``mode`` is frozen at entry. Switching the desk from paper to live does not turn earlier
+    paper positions into live ones — they keep being managed as paper until they close.
+
+    ``events`` is an append-only audit trail: every order id, every GTT id, every status the
+    broker reported and every decision taken, with the time it happened.
+    """
+    __tablename__ = "oi_auto_position"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, nullable=False)
+    index_key = Column(String(16), nullable=False)          # NIFTY | SENSEX
+    side = Column(String(2), nullable=False)                # CE | PE
+    signal_date = Column(Date, nullable=False)
+    mode = Column(String(8), nullable=False, default="paper")
+    # PENDING_ENTRY → OPEN → (EXIT_PENDING) → CLOSED, or FAILED if no fill ever happened
+    state = Column(String(20), nullable=False, default="PENDING_ENTRY")
+
+    signal_minute = Column(Integer)
+    signal_score = Column(Float)
+    signal_spot = Column(Float)
+
+    tradingsymbol = Column(String(40))
+    exchange = Column(String(8))
+    instrument_token = Column(BigInteger)
+    strike = Column(Float)
+    expiry = Column(Date)
+    lot_size = Column(Integer)
+    lots = Column(Integer)
+    qty = Column(Integer)
+
+    entry_tag = Column(String(20))                          # Kite order tag, for recovery
+    entry_order_id = Column(String(40))
+    entry_attempts = Column(Integer, default=0)
+    entry_placed_at = Column(DateTime)
+    entry_price = Column(Float)                             # average FILL price, never LTP
+    entry_time = Column(DateTime)
+
+    target_multiple = Column(Float)
+    target_price = Column(Float)
+    gtt_id = Column(String(40))
+    gtt_status = Column(String(20))
+
+    exit_order_id = Column(String(40))
+    exit_placed_at = Column(DateTime)
+    exit_price = Column(Float)
+    exit_time = Column(DateTime)
+    exit_reason = Column(String(24))                        # TARGET | EXPIRY | MANUAL | EXTERNAL | EXPIRED
+
+    realised_pnl = Column(Float)
+    ltp = Column(Float)
+    ltp_at = Column(DateTime)
+    peak_price = Column(Float)                              # highest premium seen since entry
+
+    needs_attention = Column(Boolean, default=False)
+    attention = Column(Text)
+    events = Column(JSONB, default=list)
+
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    __table_args__ = (
+        UniqueConstraint("user_id", "index_key", "side", "signal_date",
+                         name="uq_oi_auto_one_side_per_day"),
+        Index("idx_oi_auto_user_state", "user_id", "state"),
+    )
