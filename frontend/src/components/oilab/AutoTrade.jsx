@@ -17,10 +17,16 @@ import { usePalette, fmtNum, fmtInt, fmtRupee, isNum, tone, Section, Stat, Empty
  * 15:15 on expiry day. Positions are held across days, so everything shown here is read back
  * from the database, never from memory.
  *
- * Paper by default. Live only when switched on here, and it stays live until switched back.
+ * Paper by default, and set PER INDEX: NIFTY can be live while SENSEX is paper, or the reverse.
+ * Each index trades only on its own score. Live only when switched on here, and it stays live
+ * until switched back.
  */
 
 const IDX = ['NIFTY', 'SENSEX'];
+// How far in the money each index may be bought. 0 is ATM. Mirrors config.ITM_POINTS.
+const ITM_POINTS = { NIFTY: [0, 50, 100, 150, 200], SENSEX: [0, 100, 200, 300] };
+const strikeLabel = (p) => (Number(p) ? `ITM ${p}` : 'ATM');
+const modeOf = (cfg, idx) => cfg?.indices?.[idx]?.mode || 'paper';
 const HHMM = (m) => (isNum(m) ? `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}` : '—');
 const toMin = (s) => { const [h, m] = String(s || '').split(':').map(Number); return h * 60 + (m || 0); };
 const today = () => new Date().toISOString().slice(0, 10);
@@ -72,21 +78,25 @@ export default function AutoTrade({ active = false }) {
     } catch (e) { setErr(String(e.message || e)); } finally { setBusy(false); }
   };
 
-  const switchMode = async (mode) => {
+  // Mode is per index. Going live asks first and names the index, so the other one is never
+  // switched by accident.
+  const switchMode = async (idx, mode) => {
     if (mode === 'live') {
+      const pts = d?.config?.indices?.[idx]?.itm_points || 0;
       const ok = window.confirm(
-        'Switch the auto-trader to LIVE?\n\n'
-        + 'From the next signal it will place REAL orders on Zerodha: buy the ATM option, '
-        + 'place a GTT at the target, hold overnight, and square off on expiry day.\n\n'
-        + 'It stays live until you switch it back. Positions already open in paper stay paper.',
+        `Switch ${idx} to LIVE?\n\n`
+        + `From the next ${idx} signal it will place REAL orders on Zerodha: buy the `
+        + `${strikeLabel(pts)} option, place a GTT at the target, hold overnight, and square off `
+        + 'on expiry day.\n\n'
+        + `Only ${idx} changes - the other index keeps its own mode. ${idx} stays live until you `
+        + 'switch it back. Its positions already open in paper stay paper.',
       );
       if (!ok) return;
     }
-    await save({ mode });
+    await save({ indices: { [idx]: { mode } } });
   };
 
   const cfg = d?.config;
-  const live = cfg?.mode === 'live';
 
   return (
     <div className="space-y-4">
@@ -102,13 +112,14 @@ export default function AutoTrade({ active = false }) {
         </div>
         {cfg && (
           <div className="flex items-center gap-2">
-            <Badge cls={live ? 'bg-red-500/20 text-red-300 !text-[11.5px] !px-2 !py-1' : 'bg-surface-3 text-gray-200 !text-[11.5px] !px-2 !py-1'}>
-              {live ? '● LIVE' : 'PAPER'}
-            </Badge>
-            <button disabled={busy} onClick={() => switchMode(live ? 'paper' : 'live')}
-              className={`!py-1.5 !px-3 text-[12px] ${live ? 'btn-secondary' : 'btn-primary'}`}>
-              {live ? 'Switch to paper' : 'Go live'}
-            </button>
+            {IDX.map((idx) => {
+              const lv = modeOf(cfg, idx) === 'live';
+              return (
+                <Badge key={idx} cls={`!text-[11.5px] !px-2 !py-1 ${lv ? 'bg-red-500/20 text-red-300' : 'bg-surface-3 text-gray-200'}`}>
+                  {idx} {lv ? '● LIVE' : 'PAPER'}
+                </Badge>
+              );
+            })}
             <button disabled={busy} onClick={() => save({ running: !cfg.running })}
               className="btn-secondary !py-1.5 !px-3 text-[12px] flex items-center gap-1.5">
               {cfg.running ? <><Pause className="w-3.5 h-3.5" />Pause entries</> : <><Play className="w-3.5 h-3.5" />Resume entries</>}
@@ -120,7 +131,8 @@ export default function AutoTrade({ active = false }) {
 
       {err && <div className="text-[12px] text-red-400 flex items-start gap-1.5"><AlertTriangle className="w-3.5 h-3.5 mt-0.5" />{err}</div>}
 
-      {view === 'desk' && (!d ? <Empty>Loading the desk…</Empty> : <Desk d={d} save={save} busy={busy} reload={load} />)}
+      {view === 'desk' && (!d ? <Empty>Loading the desk…</Empty>
+        : <Desk d={d} save={save} busy={busy} reload={load} switchMode={switchMode} />)}
       {view === 'history' && <HistoryView active={active} />}
       {view === 'backtest' && <BacktestView cfg={cfg} />}
     </div>
@@ -128,16 +140,18 @@ export default function AutoTrade({ active = false }) {
 }
 
 /* ── desk ─────────────────────────────────────────────────────────────────── */
-function Desk({ d, save, busy, reload }) {
+function Desk({ d, save, busy, reload, switchMode }) {
   const cfg = d.config;
   const g = d.gates || {};
+  const liveIdx = IDX.filter((i) => modeOf(cfg, i) === 'live');
   return (
     <div className="space-y-4">
-      {cfg.mode === 'live' && !g.live_possible && (
+      {liveIdx.length > 0 && !g.live_possible && (
         <div className="rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-[12.5px] text-red-300 flex items-start gap-2">
           <ShieldAlert className="w-4 h-4 mt-0.5 shrink-0" />
-          <div><b>Live mode is on, but no real order can be placed:</b> {g.live_blocked_by}.
-            New signals are refused, not downgraded to paper.</div>
+          <div><b>{liveIdx.join(' and ')} {liveIdx.length > 1 ? 'are' : 'is'} set to live, but no real order can be placed:</b>{' '}
+            {g.live_blocked_by}. New {liveIdx.join('/')} signals are refused, not downgraded to paper.
+            {liveIdx.length < IDX.length && ' The paper index keeps trading.'}</div>
         </div>
       )}
       {(d.attention || []).length > 0 && (
@@ -150,7 +164,7 @@ function Desk({ d, save, busy, reload }) {
       )}
 
       <div className="grid gap-4 xl:grid-cols-2">
-        {IDX.map((idx) => <Signals key={idx} idx={idx} d={d} />)}
+        {IDX.map((idx) => <Signals key={idx} idx={idx} d={d} busy={busy} switchMode={switchMode} />)}
       </div>
 
       <OpenPositions rows={d.open || []} reload={reload} />
@@ -171,16 +185,29 @@ function Desk({ d, save, busy, reload }) {
   );
 }
 
-function Signals({ idx, d }) {
+function Signals({ idx, d, busy, switchMode }) {
   const cfg = d.config;
   const sc = d.scores?.[idx] || {};
   const sides = d.sides?.[idx] || {};
   const icfg = cfg.indices?.[idx] || {};
+  const live = icfg.mode === 'live';
   const v = sc.score;
   const scoreCls = !isNum(v) ? 'text-gray-400' : v >= cfg.call_threshold ? 'text-emerald-400'
     : v <= cfg.put_threshold ? 'text-red-400' : 'text-gray-100';
   return (
-    <Section title={`${idx} — signal`} right={!icfg.enabled && <Badge cls="bg-surface-3 text-gray-400">switched off</Badge>}>
+    <Section title={`${idx} — signal`}
+      tip={`${idx} trades only on the ${idx} score — the other index's score never opens a ${idx} position.`}
+      right={(
+        <div className="flex items-center gap-1.5">
+          {!icfg.enabled && <Badge cls="bg-surface-3 text-gray-400">switched off</Badge>}
+          <Badge cls="bg-surface-3 text-gray-300">{strikeLabel(icfg.itm_points)} · {icfg.lots || 1} lot</Badge>
+          <Badge cls={live ? 'bg-red-500/20 text-red-300' : 'bg-surface-3 text-gray-200'}>{live ? '● LIVE' : 'PAPER'}</Badge>
+          <button disabled={busy} onClick={() => switchMode(idx, live ? 'paper' : 'live')}
+            className={`!py-1 !px-2.5 text-[11.5px] ${live ? 'btn-secondary' : 'btn-primary'}`}>
+            {live ? 'Switch to paper' : 'Go live'}
+          </button>
+        </div>
+      )}>
       <div className="grid grid-cols-3 gap-2">
         <Stat label="Score" value={isNum(v) ? fmtNum(v, 1) : '—'} valueClass={scoreCls}
           sub={sc.ok ? `${sc.time} · ${sc.age_min}m ago` : (sc.why || 'no reading')} />
@@ -310,14 +337,15 @@ function Trail({ p }) {
 }
 
 function Gates({ g, cfg }) {
+  const modes = IDX.map((i) => `${i} ${modeOf(cfg, i)}`).join(' · ');
   const items = [
-    ['This desk', cfg.mode === 'live', cfg.mode],
+    ['Index modes', IDX.some((i) => modeOf(cfg, i) === 'live'), modes],
     ['App trading', g.trading_enabled && !g.app_paper_trade,
       g.app_paper_trade ? 'app in paper mode' : g.trading_enabled ? 'enabled' : 'TRADING_ENABLED off'],
     ['Risk fence', !g.risk_fence_blocked, g.risk_fence_blocked ? (g.risk_fence_reason || 'blocked') : 'clear'],
   ];
   return (
-    <Section title="Order gates" tip="A real order needs all three. If any says no, the order is refused — never silently placed as paper.">
+    <Section title="Order gates" tip="A real order needs the index set to live, AND the app out of paper mode, AND the risk fence clear. If any says no, that index's order is refused — never silently placed as paper.">
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
         {items.map(([label, ok, detail]) => (
           <div key={label} className={`rounded-lg border px-2.5 py-2 text-[12px] flex items-center gap-2 ${ok
@@ -345,9 +373,14 @@ function Settings({ cfg, save, busy }) {
   const apply = () => save({
     call_threshold: Number(f.call_threshold), put_threshold: Number(f.put_threshold),
     target_multiple: Number(f.target_multiple), expiry_kind: f.expiry_kind,
-    strike_offset: Number(f.strike_offset),
     entry_from: toMin(f.entry_from_s), entry_until: toMin(f.entry_until_s), squareoff: toMin(f.squareoff_s),
-    indices: Object.fromEntries(IDX.map((k) => [k, { enabled: !!f.indices[k]?.enabled, lots: Number(f.indices[k]?.lots || 1) }])),
+    // mode is switched from the index card, never from this form, so saving settings can
+    // never flip an index between paper and live by accident
+    indices: Object.fromEntries(IDX.map((k) => [k, {
+      enabled: !!f.indices[k]?.enabled,
+      lots: Number(f.indices[k]?.lots || 1),
+      itm_points: Number(f.indices[k]?.itm_points || 0),
+    }])),
   });
   const setIdx = (k, patch) => setF({ ...f, indices: { ...f.indices, [k]: { ...f.indices[k], ...patch } } });
   const L = ({ label, children }) => (
@@ -369,6 +402,12 @@ function Settings({ cfg, save, busy }) {
               <input type="number" min={1} max={50} className={inp} value={f.indices[k]?.lots || 1}
                 onChange={(e) => setIdx(k, { lots: e.target.value })} />
             </L>
+            <L label={`${k} strike`}>
+              <select className={inp} value={f.indices[k]?.itm_points || 0}
+                onChange={(e) => setIdx(k, { itm_points: e.target.value })}>
+                {ITM_POINTS[k].map((p) => <option key={p} value={p}>{strikeLabel(p)}</option>)}
+              </select>
+            </L>
           </React.Fragment>
         ))}
         <L label="Call at score ≥"><input type="number" className={inp} value={f.call_threshold} onChange={(e) => setF({ ...f, call_threshold: e.target.value })} /></L>
@@ -383,17 +422,13 @@ function Settings({ cfg, save, busy }) {
             <option value="weekly">Weekly</option><option value="monthly">Monthly</option>
           </select>
         </L>
-        <L label="Strike">
-          <select className={inp} value={f.strike_offset} onChange={(e) => setF({ ...f, strike_offset: e.target.value })}>
-            {[-2, -1, 0, 1, 2].map((o) => <option key={o} value={o}>{o === 0 ? 'ATM' : o > 0 ? `${o} OTM` : `${-o} ITM`}</option>)}
-          </select>
-        </L>
         <L label="Entries from"><input type="time" className={inp} value={f.entry_from_s} onChange={(e) => setF({ ...f, entry_from_s: e.target.value })} /></L>
         <L label="Entries until"><input type="time" className={inp} value={f.entry_until_s} onChange={(e) => setF({ ...f, entry_until_s: e.target.value })} /></L>
         <L label="Expiry square-off"><input type="time" className={inp} value={f.squareoff_s} onChange={(e) => setF({ ...f, squareoff_s: e.target.value })} /></L>
       </div>
       <div className="text-[11px] text-gray-500 mt-2.5">
         Quantity = lots × the lot size in Zerodha's instrument master at order time (NIFTY 65 and SENSEX 20 today) — never a stored constant.
+        ITM is measured from the ATM strike: below it for a call, above it for a put.
         No stop loss: a position closes at the GTT target, on expiry day at the square-off time, or when you square it off.
       </div>
     </Section>
@@ -484,6 +519,7 @@ function BacktestView({ cfg }) {
     call_threshold: cfg?.call_threshold ?? 40, put_threshold: cfg?.put_threshold ?? -40,
     target_multiple: cfg?.target_multiple ?? 2, expiry_kind: cfg?.expiry_kind ?? 'weekly',
     slippage_pts: 0.5, lots: { NIFTY: 1, SENSEX: 1 },
+    itm_points: { NIFTY: cfg?.indices?.NIFTY?.itm_points || 0, SENSEX: cfg?.indices?.SENSEX?.itm_points || 0 },
   });
   const [job, setJob] = useState(null);
   const [res, setRes] = useState(null);
@@ -510,6 +546,7 @@ function BacktestView({ cfg }) {
       const r = await api.oiAutoBacktest({
         ...f, call_threshold: Number(f.call_threshold), put_threshold: Number(f.put_threshold),
         target_multiple: Number(f.target_multiple), slippage_pts: Number(f.slippage_pts),
+        itm_points: { NIFTY: Number(f.itm_points.NIFTY), SENSEX: Number(f.itm_points.SENSEX) },
       });
       if (r?.status === 'error') { setErr(r.message); return; }
       setJob({ id: r.job_id, status: 'running', progress: 'starting' });
@@ -553,6 +590,13 @@ function BacktestView({ cfg }) {
           <label className="block"><div className="text-[10px] uppercase tracking-wider text-gray-500 mb-0.5">Expiry</div>
             <select className={inp} value={f.expiry_kind} onChange={(e) => setF({ ...f, expiry_kind: e.target.value })}>
               <option value="weekly">Weekly</option><option value="monthly">Monthly</option></select></label>
+          {IDX.map((k) => (
+            <label key={k} className="block"><div className="text-[10px] uppercase tracking-wider text-gray-500 mb-0.5">{k} strike</div>
+              <select className={inp} value={f.itm_points[k]}
+                onChange={(e) => setF({ ...f, itm_points: { ...f.itm_points, [k]: e.target.value } })}>
+                {ITM_POINTS[k].map((p) => <option key={p} value={p}>{strikeLabel(p)}</option>)}
+              </select></label>
+          ))}
         </div>
         {running && <div className="text-[12px] text-gray-400 mt-3 flex items-center gap-2"><Loader2 className="w-3.5 h-3.5 animate-spin" />{job.progress} · {job.elapsed_s ?? 0}s</div>}
         {err && <div className="text-[12px] text-red-400 mt-2">{err}</div>}
@@ -654,7 +698,7 @@ function Results({ r }) {
                   <td className="px-2 py-1 whitespace-nowrap"><SideBadge side={t.side} /> <span className="text-gray-400 mono">{t.signal_date} {t.signal_time}</span>
                     <span className="text-gray-600 ml-1">{t.score_source}</span></td>
                   <td className="px-2 py-1 text-right mono">{fmtNum(t.score, 1)}</td>
-                  <td className="px-2 py-1 mono text-gray-400">{t.contract}</td>
+                  <td className="px-2 py-1 mono text-gray-400">{t.contract}<span className="text-gray-600 ml-1">{t.strike_choice}</span></td>
                   <td className="px-2 py-1 text-right mono">{fmtNum(t.entry)}</td>
                   <td className="px-2 py-1 text-right mono text-gray-500">{fmtNum(t.target)}</td>
                   <td className="px-2 py-1 text-right mono">{fmtNum(t.exit)}<div className="text-gray-500">{t.exit_at}</div></td>

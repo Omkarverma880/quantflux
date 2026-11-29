@@ -2,8 +2,12 @@
 Settings for the OI bias auto-trader.
 
 Stored per user in ``strategy_configs`` under one name, so they survive restarts. ``mode`` is
-sticky by design: it starts as paper, becomes live only when the user switches it, and stays
-live until the user switches it back. Nothing in the engine ever changes it on its own.
+set PER INDEX and is sticky by design: each index starts as paper, becomes live only when the
+user switches that index, and stays live until the user switches it back. NIFTY can be live
+while SENSEX is paper, or the reverse. Nothing in the engine ever changes a mode on its own.
+
+The strike is also per index: ATM, or a fixed number of points in the money. Points rather
+than strike steps, because that is how the choice is made on a trading screen.
 
 Every value a user can send is clamped here, in one place, so the engine never has to guess
 what a nonsense setting means.
@@ -16,15 +20,19 @@ from core.models import StrategyConfig
 
 CONFIG_NAME = "oi_autotrade"
 INDICES = ("NIFTY", "SENSEX")
+MODES = ("paper", "live")
+# How far in the money each index may be bought. 0 is ATM.
+ITM_POINTS = {"NIFTY": (0, 50, 100, 150, 200), "SENSEX": (0, 100, 200, 300)}
 EXPIRY_KINDS = ("weekly", "monthly")
 
 DEFAULTS: dict = {
     # The engine is always on. Paper mode only simulates, so "always running" is safe.
     "running": True,
-    "mode": "paper",                         # paper | live — sticky, user-controlled only
+    # Per index: whether it trades, how many lots, paper or live (sticky, user-controlled
+    # only), and how far in the money to buy (0 = ATM).
     "indices": {
-        "NIFTY": {"enabled": True, "lots": 1},
-        "SENSEX": {"enabled": True, "lots": 1},
+        "NIFTY": {"enabled": True, "lots": 1, "mode": "paper", "itm_points": 0},
+        "SENSEX": {"enabled": True, "lots": 1, "mode": "paper", "itm_points": 0},
     },
     "call_threshold": 40.0,                  # score >= this buys the ATM call
     "put_threshold": -40.0,                  # score <= this buys the ATM put
@@ -33,7 +41,6 @@ DEFAULTS: dict = {
     "squareoff": 15 * 60 + 15,               # expiry-day square-off time
     "target_multiple": 2.0,                  # GTT target = entry price x this
     "expiry_kind": "weekly",                 # weekly | monthly
-    "strike_offset": 0,                      # 0 = ATM; steps out of the money
     "max_entry_attempts": 2,                 # a rejected order may be retried once
     "score_max_age_min": 3,                  # ignore a score older than this
     "fill_timeout_s": 90,                    # cancel an unfilled entry after this
@@ -51,10 +58,7 @@ def clean(updates: dict | None) -> dict:
     if "running" in u:
         out["running"] = bool(u["running"])
     if "mode" in u:
-        m = str(u["mode"]).lower()
-        if m not in ("paper", "live"):
-            raise ValueError("mode must be paper or live")
-        out["mode"] = m
+        raise ValueError("mode is set per index — send indices: {NIFTY: {mode: ...}}")
     if "indices" in u:
         if not isinstance(u["indices"], dict):
             raise ValueError("indices must be an object")
@@ -72,6 +76,17 @@ def clean(updates: dict | None) -> dict:
                 if not 1 <= lots <= 50:
                     raise ValueError("lots must be between 1 and 50")
                 entry["lots"] = lots
+            if "mode" in v:
+                m = str(v["mode"]).lower()
+                if m not in MODES:
+                    raise ValueError("mode must be paper or live")
+                entry["mode"] = m
+            if "itm_points" in v:
+                pts = int(v["itm_points"])
+                if pts not in ITM_POINTS[key]:
+                    allowed = ", ".join("ATM" if x == 0 else f"ITM {x}" for x in ITM_POINTS[key])
+                    raise ValueError(f"{key} strike must be one of {allowed}")
+                entry["itm_points"] = pts
             idx[key] = entry
         out["indices"] = idx
     if "call_threshold" in u:
@@ -97,8 +112,6 @@ def clean(updates: dict | None) -> dict:
         if e not in EXPIRY_KINDS:
             raise ValueError("expiry must be weekly or monthly")
         out["expiry_kind"] = e
-    if "strike_offset" in u:
-        out["strike_offset"] = max(-5, min(int(u["strike_offset"]), 5))
     if "max_entry_attempts" in u:
         out["max_entry_attempts"] = max(1, min(int(u["max_entry_attempts"]), 5))
     if "score_max_age_min" in u:
@@ -119,11 +132,29 @@ def _merge(base: dict, upd: dict) -> dict:
     return out
 
 
+def _migrate(stored: dict) -> dict:
+    """Carry a config saved before modes were per index forward. An old desk-wide "live"
+    becomes live on every index — dropping it would quietly switch someone back to paper,
+    and a mode is never changed except by the user."""
+    stored = deepcopy(stored)
+    old_mode = stored.pop("mode", None)
+    stored.pop("strike_offset", None)
+    if old_mode in MODES:
+        idx = stored.setdefault("indices", {})
+        for k in INDICES:
+            idx.setdefault(k, {}).setdefault("mode", old_mode)
+    return stored
+
+
+def modes(cfg: dict) -> dict:
+    return {k: (cfg["indices"].get(k) or {}).get("mode", "paper") for k in INDICES}
+
+
 def load(db, user_id: int) -> dict:
     row = (db.query(StrategyConfig)
              .filter(StrategyConfig.user_id == user_id,
                      StrategyConfig.strategy_name == CONFIG_NAME).first())
-    stored = (row.config or {}) if row else {}
+    stored = _migrate((row.config or {}) if row else {})
     # merge onto defaults, so a setting added later always has a value
     return _merge(DEFAULTS, {k: v for k, v in stored.items() if k in DEFAULTS})
 

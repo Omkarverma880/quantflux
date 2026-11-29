@@ -98,7 +98,7 @@ def spot(broker, index: str) -> Optional[float]:
 
 
 def resolve(broker, index: str, side: str, spot_px: float, expiry_kind: str = "weekly",
-            strike_offset: int = 0, today: Optional[date] = None) -> dict:
+            itm_points: int = 0, today: Optional[date] = None) -> dict:
     """The contract for one signal, or a reason it cannot be found."""
     today = today or IX.now_ist().date()
     rows = [r for r in chain(broker, index, today) if r["option_type"] == side]
@@ -111,15 +111,17 @@ def resolve(broker, index: str, side: str, spot_px: float, expiry_kind: str = "w
     if not listed:
         return {"ok": False, "why": f"no strikes listed for {index} {exp}"}
     atm = min(listed, key=lambda s: abs(s - spot_px))
-    i = listed.index(atm)
-    # strike_offset counts steps OUT of the money: up for a call, down for a put
-    j = i + strike_offset if side == "CE" else i - strike_offset
-    j = max(0, min(j, len(listed) - 1))
-    strike = listed[j]
+    # In the money is BELOW the ATM strike for a call and ABOVE it for a put. Points are
+    # measured from the ATM strike, then matched to the nearest listed strike, so a grid
+    # change can never produce a contract that does not exist.
+    want = atm - itm_points if side == "CE" else atm + itm_points
+    strike = min(listed, key=lambda s: abs(s - want))
     rec = next((r for r in rows if r["expiry"] == exp and r["strike"] == strike), None)
     if rec is None:
         return {"ok": False, "why": f"{index} {strike:g} {side} {exp} is not listed"}
     if rec["lot_size"] <= 0:
         return {"ok": False, "why": f"{rec['tradingsymbol']} has no lot size in the "
                                      f"instrument master — refusing to guess one"}
-    return {"ok": True, **rec, "atm": atm, "dte": (exp - today).days}
+    return {"ok": True, **rec, "atm": atm, "itm_points": int(itm_points),
+            "moneyness": "ATM" if strike == atm else f"ITM {abs(strike - atm):g}",
+            "dte": (exp - today).days}

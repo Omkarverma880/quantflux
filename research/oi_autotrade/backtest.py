@@ -60,7 +60,7 @@ class Config:
     squareoff: int = 15 * 60 + 15
     target_multiple: float = 2.0
     expiry_kind: str = "weekly"
-    strike_offset: int = 0
+    itm_points: dict = field(default_factory=lambda: {"NIFTY": 0, "SENSEX": 0})
     lots: dict = field(default_factory=lambda: {"NIFTY": 1, "SENSEX": 1})
     lot_size: dict = field(default_factory=lambda: dict(LOT_SIZE))
     slippage_pts: float = 0.5
@@ -334,10 +334,15 @@ def run(cfg: Config, db=None, progress=None) -> dict:
                 if not listed:
                     skipped.append((f"{index}: no {side} strikes stored for that expiry", 1))
                     continue
-                atm = min(listed, key=lambda k: abs(float(k) - spx))
-                k_i = listed.index(atm)
-                k_i = k_i + cfg.strike_offset if side == "CE" else k_i - cfg.strike_offset
-                strike = float(listed[max(0, min(k_i, len(listed) - 1))])
+                atm = float(min(listed, key=lambda k: abs(float(k) - spx)))
+                # the same rule as the live desk: ITM is below ATM for a call, above for a put
+                pts = int((cfg.itm_points or {}).get(index, 0))
+                want = atm - pts if side == "CE" else atm + pts
+                strike = float(min(listed, key=lambda k: abs(float(k) - want)))
+                if abs(strike - want) > 1e-6:
+                    skipped.append((f"{index}: the {side} strike {want:g} (ITM {pts}) is not in "
+                                    f"the stored chain", 1))
+                    continue
                 row = o_day[(o_day["expiry_date"] == exp) & (o_day["option_type"] == side)
                             & (o_day["strike"] == strike)]
                 if row.empty:
@@ -356,7 +361,9 @@ def run(cfg: Config, db=None, progress=None) -> dict:
                     "index": index, "side": side, "signal_date": str(d),
                     "signal_time": IX.hhmm(m), "score": round(sc, 1),
                     "score_source": "tape" if use_tape else "rebuilt",
-                    "spot": spx, "contract": cname, "strike": strike, "expiry": str(exp),
+                    "spot": spx, "contract": cname, "strike": strike, "atm": atm,
+                    "strike_choice": "ATM" if strike == atm else f"ITM {abs(strike - atm):g}",
+                    "expiry": str(exp),
                     "qty": qty, "entry": sim["entry"],
                     "entry_at": sim["entry_at"].strftime("%Y-%m-%d %H:%M"),
                     "target": sim["target"], "exit": round(sim["exit"], 2),

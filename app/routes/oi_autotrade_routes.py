@@ -103,11 +103,14 @@ def desk(user_id: int = Depends(login_required), db: Session = Depends(get_db)):
 @safe("config")
 def config(req: ConfigReq, user_id: int = Depends(login_required),
            db: Session = Depends(get_db)):
-    before = CFG.load(db, user_id)
-    after = CFG.save(db, user_id, req.updates or {})
-    if before["mode"] != after["mode"]:
-        logger.warning("oi autotrade: user %s switched mode %s -> %s",
-                       user_id, before["mode"], after["mode"])
+    before = CFG.modes(CFG.load(db, user_id))
+    after_cfg = CFG.save(db, user_id, req.updates or {})
+    after = CFG.modes(after_cfg)
+    for idx in CFG.INDICES:
+        if before[idx] != after[idx]:
+            logger.warning("oi autotrade: user %s switched %s %s -> %s",
+                           user_id, idx, before[idx], after[idx])
+    after = after_cfg
     return {"status": "ok", "config": after}
 
 
@@ -144,8 +147,15 @@ def _build_cfg(c: dict) -> BT.Config:
         raise ValueError("score source must be tape, rebuilt or auto")
     cl = CFG.clean({k: c[k] for k in ("call_threshold", "put_threshold", "entry_from",
                                       "entry_until", "squareoff", "target_multiple",
-                                      "expiry_kind", "strike_offset") if k in c})
+                                      "expiry_kind") if k in c})
     lots = {k.upper(): max(1, min(int(v), 50)) for k, v in (c.get("lots") or {}).items()}
+    itm = {}
+    for k, v in (c.get("itm_points") or {}).items():
+        k, v = k.upper(), int(v)
+        if k in CFG.ITM_POINTS and v not in CFG.ITM_POINTS[k]:
+            raise ValueError(f"{k} strike must be ATM or ITM "
+                             f"{', '.join(str(x) for x in CFG.ITM_POINTS[k] if x)}")
+        itm[k] = v
     lot_size = {k.upper(): max(1, min(int(v), 5000)) for k, v in (c.get("lot_size") or {}).items()}
     return BT.Config(
         start=start, end=end, indices=idx, score_source=src,
@@ -155,7 +165,7 @@ def _build_cfg(c: dict) -> BT.Config:
         squareoff=cl.get("squareoff", 915),
         target_multiple=cl.get("target_multiple", 2.0),
         expiry_kind=cl.get("expiry_kind", "weekly"),
-        strike_offset=cl.get("strike_offset", 0),
+        itm_points={**{"NIFTY": 0, "SENSEX": 0}, **itm},
         lots={**{"NIFTY": 1, "SENSEX": 1}, **lots},
         lot_size={**BT.LOT_SIZE, **lot_size},
         slippage_pts=max(0.0, min(float(c.get("slippage_pts", 0.5)), 20.0)),

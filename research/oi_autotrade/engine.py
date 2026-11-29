@@ -263,18 +263,23 @@ class Engine:
         if now_min > cfg["entry_until"]:
             return {"state": f"entries closed at {hhmm(cfg['entry_until'])}"}
 
+        # The app-wide gates are the same for every index; read them once, and only if some
+        # index is actually set to live.
+        modes = CFG.modes(cfg)
         live_ok, live_why = (True, "")
-        if cfg["mode"] == "live":
+        if "live" in modes.values():
             live_ok, live_why = _live_allowed(user_id)
 
         for index in CFG.INDICES:
             icfg = cfg["indices"].get(index) or {}
+            mode = modes[index]
             if not icfg.get("enabled"):
-                out[index] = {"state": "switched off"}
+                out[index] = {"state": "switched off", "mode": mode}
                 continue
             sc = latest_score(db, index, now, cfg["score_max_age_min"])
+            # each index trades on its OWN score: NIFTY's score never opens a SENSEX trade
             out[index] = {"score": sc.get("score"), "score_time": sc.get("time"),
-                          "score_ok": sc["ok"], "why": sc.get("why")}
+                          "score_ok": sc["ok"], "why": sc.get("why"), "mode": mode}
             if not sc["ok"]:
                 continue
             want = []
@@ -296,20 +301,21 @@ class Engine:
                     last = row.entry_placed_at or row.updated_at
                     if last and now - last < timedelta(seconds=60):
                         continue
-                if cfg["mode"] == "live" and not live_ok:
+                if mode == "live" and not live_ok:
                     out[index][side] = f"live order refused: {live_why}"
                     continue
                 out[index][side] = self._open(db, user_id, broker, cfg, now, index, side,
-                                              sc, row, icfg)
+                                              sc, row, icfg, mode)
         return out
 
-    def _open(self, db, user_id, broker, cfg, now, index, side, sc, row, icfg) -> str:
+    def _open(self, db, user_id, broker, cfg, now, index, side, sc, row, icfg,
+              mode: str) -> str:
         from core.models import OIAutoPosition
         spot_px = CT.spot(broker, index) or sc.get("spot")
         if not spot_px:
             return "no index price"
         c = CT.resolve(broker, index, side, spot_px, cfg["expiry_kind"],
-                       cfg["strike_offset"], now.date())
+                       int(icfg.get("itm_points") or 0), now.date())
         if not c["ok"]:
             return c["why"]
         lots = int(icfg.get("lots") or 1)
@@ -319,7 +325,7 @@ class Engine:
             row = OIAutoPosition(user_id=user_id, index_key=index, side=side,
                                  signal_date=now.date(), entry_attempts=0, events=[])
             db.add(row)
-        row.mode = cfg["mode"]
+        row.mode = mode
         row.state = "PENDING_ENTRY"
         row.signal_minute = sc["minute"]
         row.signal_score = sc["score"]
@@ -346,7 +352,8 @@ class Engine:
             return f"another entry for {index} {side} today already exists ({exc.__class__.__name__})"
         row.entry_tag = f"OIB{row.id}"
         _ev(row, "SIGNAL", score=sc["score"], at_minute=sc["time"], spot=spot_px,
-            contract=c["tradingsymbol"], qty=qty, mode=cfg["mode"],
+            contract=c["tradingsymbol"], strike_choice=c["moneyness"], atm=c["atm"],
+            qty=qty, mode=mode,
             attempt=row.entry_attempts)
         db.commit()                                 # intent is durable before the order
 
@@ -866,7 +873,7 @@ def dashboard(db, user_id: int, broker=None) -> dict:
         "status": "ok", "now": now.strftime("%Y-%m-%d %H:%M:%S"),
         "connected": broker is not None,
         "config": cfg,
-        "gates": {**gates, "desk_mode": cfg["mode"], "live_possible": live_ok,
+        "gates": {**gates, "modes": CFG.modes(cfg), "live_possible": live_ok,
                   "live_blocked_by": None if live_ok else live_why},
         "scores": scores, "sides": sides,
         "open": [serialize(r) for r in open_rows],
