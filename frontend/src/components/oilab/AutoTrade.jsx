@@ -4,7 +4,7 @@ import {
 } from 'recharts';
 import {
   Loader2, RefreshCw, AlertTriangle, ShieldCheck, ShieldAlert, Play, Pause, Radio,
-  History as HistoryIcon, FlaskConical, ChevronDown, ChevronRight, XCircle, Minus, Plus, Pencil,
+  History as HistoryIcon, FlaskConical, ChevronDown, ChevronRight, XCircle, Minus, Plus, Pencil, Info,
 } from 'lucide-react';
 import { api } from '../../api';
 import { usePalette, fmtNum, fmtInt, fmtRupee, isNum, tone, Section, Stat, Empty } from './ui';
@@ -126,10 +126,161 @@ function Toggle({ on, onChange, labels = ['On', 'Off'], disabled = false }) {
   );
 }
 
-function Field({ label, hint, children }) {
+/* ── what every setting means — shown behind the ⓘ next to it ─────────────────────── */
+const INFO = {
+  enabled: {
+    what: 'Whether this index is allowed to open new trades at all.',
+    why: 'Lets you run only the indices you want without touching their other settings.',
+    use: 'Switch Off to stop new entries on this index. Its settings are kept for later.',
+    change: 'Off: no new positions for this index. Positions already open are still managed — target, stop, expiry square-off all keep working. For BANKNIFTY, Off also stops the desk recording its score.',
+  },
+  lots: {
+    what: 'How many lots each trade buys.',
+    why: 'Sets your position size, and so your profit and loss per point.',
+    use: 'Type a number or use − / +. The grey "qty" beside it is lots × today\'s lot size (NIFTY 65, SENSEX 20, BANKNIFTY 30).',
+    change: 'Applies to the NEXT trade. Open positions keep the quantity they were bought with. The real quantity always comes from Zerodha\'s lot size at order time.',
+  },
+  strike: {
+    what: 'Which strike is bought: ATM (nearest to spot) or in-the-money by N points.',
+    why: 'ITM options cost more but move more closely with the index and decay slower; ATM is cheaper with more leverage.',
+    use: 'ITM 100 on NIFTY: a call buys 100 below ATM, a put buys 100 above ATM.',
+    change: 'Applies to the next trade only. A deeper ITM strike means a higher premium per lot, so more capital per trade.',
+  },
+  call: {
+    what: 'The score at which a CALL is bought. The score is this index\'s Bias Tape reading, from −100 (bearish) to +100 (bullish).',
+    why: 'This is the trigger. It decides how strong the bullish reading must be before the desk buys.',
+    use: 'A call is bought when the latest minute\'s score is EQUAL TO or ABOVE this number. 32 means 32.0 buys; 31.9 does not. One call per index per day.',
+    change: 'Higher (e.g. 45): fewer, more selective trades. Lower (e.g. 25): more trades, on weaker readings. Takes effect from the next check; a call already taken today is not repeated.',
+  },
+  put: {
+    what: 'The score at which a PUT is bought. Always a negative number.',
+    why: 'The bearish trigger — how strongly negative the reading must be before the desk buys a put.',
+    use: 'A put is bought when the latest minute\'s score is EQUAL TO or BELOW this number. −32 means −32.0 buys; −31.9 does not. One put per index per day.',
+    change: 'More negative (e.g. −45): fewer, more selective puts. Closer to zero (e.g. −25): more puts on weaker readings.',
+  },
+  target: {
+    what: 'Where the position is sold for a profit, measured from YOUR actual fill price.',
+    why: 'This becomes the GTT order resting at Zerodha, so the exit happens even if the app is closed.',
+    use: '× premium: 2 = double, 3 = triple. Premium + points: fill 100, +30 → sells at 130. Premium + %: fill 100, +50% → sells at 150.',
+    change: 'Applies to NEW positions only — each position freezes its rule when it opens. To move the target of a position already open, use "Edit exits" on that position.',
+  },
+  stop: {
+    what: 'An optional stop loss, measured from your fill price.',
+    why: 'Caps the loss on a trade. With it on, target and stop rest at Zerodha as ONE OCO GTT — whichever is hit first cancels the other, so the position is never sold twice.',
+    use: 'Premium − %: fill 100, 30% → stop at 70. Premium − points: fill 100, 20 → stop at 80. × premium: 0.7 → stop at 70. The stop leg is a limit order up to 5% under its trigger so it fills in a fast fall.',
+    change: 'New positions only; use "Edit exits" for open ones. Note from the year backtest (NIFTY, ±32, 1.5×): a 30% stop was hit on 68% of trades and turned the result more negative — test a stop before using it live.',
+  },
+  example: {
+    what: 'A worked example of the target and stop above, for an option bought at ₹100.',
+    why: 'A quick check that the numbers you typed mean what you think.',
+    use: 'Read only — it updates as you type.',
+    change: 'Nothing; it just reflects the target and stop settings.',
+  },
+  expiry: {
+    what: 'Which expiry is bought: the nearest weekly, or the monthly.',
+    why: 'Positions are held until target, stop or expiry. Weekly is cheaper but decays fast; monthly gives the trade more time.',
+    use: 'Weekly = the nearest listed expiry. Monthly = the last expiry of the current month.',
+    change: 'Next trade only. Anything still open is squared off on ITS expiry day at the square-off time.',
+  },
+  entry_from: {
+    what: 'The earliest time a new trade may be opened.',
+    why: 'Skips the noisy opening minutes when the score is still settling.',
+    use: 'Default 10:00. No entries before this time; open positions are still managed.',
+    change: 'Earlier: more chances to trade, more opening noise. Later: fewer trades. Must be before "Entries until".',
+  },
+  entry_until: {
+    what: 'The latest time a new trade may be opened.',
+    why: 'Stops fresh entries late in the day.',
+    use: 'Default 15:15. After this, signals are ignored until the next day.',
+    change: 'Only affects new entries. Exits, targets, stops and square-off keep running regardless.',
+  },
+  squareoff: {
+    what: 'On a position\'s EXPIRY DAY, the time it is sold if the target or stop has not been hit.',
+    why: 'An option bought and held to expiry must be closed before the market shuts, or it expires (often worthless).',
+    use: 'Default 15:25. The GTT is cancelled first, then the position is sold. Only applies on the expiry day itself — on other days positions are held overnight.',
+    change: 'Latest allowed is 15:29: F&O trading ends at 15:30 and the desk stops checking at 15:30, so anything later would never reach the exchange.',
+  },
+  attempts: {
+    what: 'How many times the desk may try to buy the same side (call or put) of an index in one day.',
+    why: 'If an order is rejected (funds, freeze, broker error) or not filled in time, it can retry — but never loop forever.',
+    use: 'Default 2: one try plus one retry, at least a minute apart, and only while the score still qualifies.',
+    change: 'Higher: more retries after failures. It NEVER means more than one successful call and one put per index per day.',
+  },
+  score_age: {
+    what: 'How old the latest Bias Tape score may be and still be traded on.',
+    why: 'If the tape stops recording (broker disconnected, app restarted), the last score would sit there. Without this check the desk could buy at 1 PM on a 10 AM reading.',
+    use: 'Default 3 minutes. The tape writes once a minute, so this tolerates a couple of missed minutes. The signal card shows the score\'s age.',
+    change: 'Lower (1–2): stricter, may skip a signal after one hiccup. Higher (5+): risks acting on a stale view. Keep it at 3 unless you see real signals being skipped.',
+  },
+  fill_timeout: {
+    what: 'LIVE only: how long a buy or sell order may sit unfilled at Zerodha before the rest is cancelled.',
+    why: 'Stops an order filling much later at a price that no longer matches the signal, and stops an exit getting stuck while the premium falls.',
+    use: 'Default 90 s. Entry: partly filled → keeps what was bought and protects it with a GTT; nothing filled → marked failed (may retry within "Entry attempts"). Exit: cancelled and re-sent at the new price.',
+    change: 'Lower (30–45 s): would rather miss than fill late. Higher (120 s+): only for illiquid strikes. Has no effect in paper mode, which fills instantly.',
+  },
+  score_source: {
+    what: 'BACKTEST only: where the historical score comes from.',
+    why: 'The Bias Tape has only recorded since it was switched on; older days need the score rebuilt from stored option data.',
+    use: '"Tape, else rebuilt": the recorded score where it exists, rebuilt elsewhere. "Recorded tape only": exactly what the desk saw live, but fewer days. "Rebuilt only": the most days, computed by the OI Lab\'s own scoring without the order-book part (depth was never stored).',
+    change: 'Changes which days are tested and how closely they match live. Does not affect the live desk.',
+  },
+  slippage: {
+    what: 'BACKTEST only: points added to every buy and taken off every sell.',
+    why: 'Real fills are worse than the candle price — the spread and a moving market cost something on every trade.',
+    use: 'Default 0.5 pts. Raise it for illiquid strikes or to stress-test the result.',
+    change: 'Higher slippage = lower backtest profit. A rule that only works at 0 slippage will not work live.',
+  },
+};
+
+/**
+ * ⓘ — hover or click to read what a setting does. The card is placed against the window, not
+ * its row, so a scrolling table can never clip it; near the bottom of the screen it opens upward.
+ */
+const TIP_W = 320;
+function InfoTip({ k, align = 'left' }) {
+  const [at, setAt] = useState(null);
+  const ref = useRef(null);
+  const info = INFO[k];
+  useEffect(() => {
+    if (!at) return undefined;
+    const close = () => setAt(null);
+    window.addEventListener('scroll', close, true);
+    window.addEventListener('resize', close);
+    return () => { window.removeEventListener('scroll', close, true); window.removeEventListener('resize', close); };
+  }, [at]);
+  if (!info) return null;
+  const show = () => {
+    const r = ref.current?.getBoundingClientRect();
+    if (!r) return;
+    const want = align === 'right' ? r.right - TIP_W : r.left;
+    const left = Math.max(8, Math.min(want, window.innerWidth - TIP_W - 8));
+    const below = window.innerHeight - r.bottom > 320;
+    setAt(below ? { left, top: r.bottom + 6 } : { left, bottom: window.innerHeight - r.top + 6 });
+  };
+  return (
+    <span ref={ref} className="inline-flex align-middle ml-1" onMouseEnter={show} onMouseLeave={() => setAt(null)}>
+      <button type="button" tabIndex={0} aria-label="what is this"
+        onClick={(e) => { e.preventDefault(); if (at) setAt(null); else show(); }}
+        onBlur={() => setAt(null)} className="text-gray-500 hover:text-brand-300">
+        <Info className="w-3.5 h-3.5" />
+      </button>
+      {at && (
+        <span style={{ position: 'fixed', width: TIP_W, ...at }} className={`z-50 rounded-lg border border-surface-3 bg-surface-1 px-3 py-2.5 shadow-xl text-left normal-case tracking-normal font-normal whitespace-normal space-y-1.5`}>
+          {[['What it is', info.what], ['Why it matters', info.why], ['How to use it', info.use], ['If you change it', info.change]].map(([h, v]) => (
+            <span key={h} className="block text-[11.5px] leading-snug text-gray-300">
+              <span className="block text-[10px] uppercase tracking-wider text-brand-300 font-semibold">{h}</span>{v}
+            </span>
+          ))}
+        </span>
+      )}
+    </span>
+  );
+}
+
+function Field({ label, hint, info, align, children }) {
   return (
     <label className="block">
-      <div className="text-[10px] uppercase tracking-wider text-gray-500 mb-0.5">{label}</div>
+      <div className="text-[10px] uppercase tracking-wider text-gray-500 mb-0.5 flex items-center">{label}{info && <InfoTip k={info} align={align} />}</div>
       {children}
       {hint && <div className="text-[10.5px] text-gray-500 mt-0.5">{hint}</div>}
     </label>
@@ -173,7 +324,8 @@ function IndexTable({ f, setIdx, rows, head, dim = () => false }) {
   const row = (key, label, hint, render) => (
     <tr key={key} className="border-b border-surface-3/50 align-middle">
       <td className="px-2 py-2 text-[11.5px] text-gray-400 whitespace-nowrap">
-        {label}{hint && <div className="text-[10px] text-gray-600">{hint}</div>}
+        <span className="inline-flex items-center">{label}<InfoTip k={key} /></span>
+        {hint && <div className="text-[10px] text-gray-600">{hint}</div>}
       </td>
       {IDX.map((k) => <td key={k} className={`px-2 py-2 ${dim(k) ? 'opacity-40' : ''}`}>{render(k, f[k])}</td>)}
     </tr>
@@ -736,22 +888,22 @@ function Settings({ cfg, save, busy }) {
       <div className="mt-4 pt-3 border-t border-surface-3">
         <div className="text-[10.5px] uppercase tracking-wider text-gray-500 mb-2">Common to all indices</div>
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
-          <Field label="Entries from">
+          <Field label="Entries from" info="entry_from">
             <input type="time" className={`${SEL} w-full`} value={f.entry_from_s} onChange={(e) => set({ entry_from_s: e.target.value })} />
           </Field>
-          <Field label="Entries until">
+          <Field label="Entries until" info="entry_until">
             <input type="time" className={`${SEL} w-full`} value={f.entry_until_s} onChange={(e) => set({ entry_until_s: e.target.value })} />
           </Field>
-          <Field label="Expiry-day square-off" hint="latest 15:29">
+          <Field label="Expiry-day square-off" hint="latest 15:29" info="squareoff">
             <input type="time" max="15:29" className={`${SEL} w-full`} value={f.squareoff_s} onChange={(e) => set({ squareoff_s: e.target.value })} />
           </Field>
-          <Field label="Entry attempts" hint="per side per day">
+          <Field label="Entry attempts" hint="per side per day" info="attempts" align="right">
             <NumberField value={f.max_entry_attempts} min={1} max={5} step={1} width="w-10" onChange={(v) => set({ max_entry_attempts: v })} />
           </Field>
-          <Field label="Score max age" hint="minutes">
+          <Field label="Score max age" hint="minutes" info="score_age" align="right">
             <NumberField value={f.score_max_age_min} min={1} max={15} step={1} width="w-10" onChange={(v) => set({ score_max_age_min: v })} />
           </Field>
-          <Field label="Fill timeout" hint="seconds">
+          <Field label="Fill timeout" hint="seconds" info="fill_timeout" align="right">
             <NumberField value={f.fill_timeout_s} min={20} max={600} step={10} width="w-12" onChange={(v) => set({ fill_timeout_s: v })} />
           </Field>
         </div>
@@ -909,7 +1061,7 @@ function BacktestView({ cfg }) {
         <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3 mb-3">
           <Field label="From"><input type="date" className={`${SEL} w-full`} value={f.start} onChange={(e) => setF({ ...f, start: e.target.value })} /></Field>
           <Field label="To"><input type="date" className={`${SEL} w-full`} value={f.end} onChange={(e) => setF({ ...f, end: e.target.value })} /></Field>
-          <Field label="Score from">
+          <Field label="Score from" info="score_source">
             <select className={`${SEL} w-full`} value={f.score_source} onChange={(e) => setF({ ...f, score_source: e.target.value })}>
               <option value="auto">Tape, else rebuilt</option><option value="tape">Recorded tape only</option>
               <option value="rebuilt">Rebuilt only</option>
@@ -918,7 +1070,7 @@ function BacktestView({ cfg }) {
           <Field label="Entries from"><input type="time" className={`${SEL} w-full`} value={f.entry_from_s} onChange={(e) => setF({ ...f, entry_from_s: e.target.value })} /></Field>
           <Field label="Entries until"><input type="time" className={`${SEL} w-full`} value={f.entry_until_s} onChange={(e) => setF({ ...f, entry_until_s: e.target.value })} /></Field>
           <Field label="Square-off"><input type="time" max="15:29" className={`${SEL} w-full`} value={f.squareoff_s} onChange={(e) => setF({ ...f, squareoff_s: e.target.value })} /></Field>
-          <Field label="Slippage (pts)">
+          <Field label="Slippage (pts)" info="slippage" align="right">
             <NumberField value={f.slippage_pts} min={0} max={20} step={0.25} width="w-12" onChange={(v) => setF((c) => ({ ...c, slippage_pts: v }))} />
           </Field>
         </div>
