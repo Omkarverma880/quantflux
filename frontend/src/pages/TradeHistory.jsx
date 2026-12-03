@@ -38,6 +38,8 @@ const getStrategyLabel = (tag) => {
   const m = t.match(/^S(\d+)/);
   if (m) return `Strategy ${m[1]}`;
   if (t.startsWith('EXITALL')) return 'Exit All';
+  // OI Lab → Auto Trade: OIB = its buy, OIX = its own sell, OIG = a sell its GTT fired
+  if (/^OI[BXG]\d/.test(t)) return 'OI Auto Trade';
   if (t.startsWith('MANUAL')) return 'Manual';
   return 'Manual';
 };
@@ -56,6 +58,7 @@ const strategyBadge = (label) => {
     case 'Strategy 10': return 'bg-orange-600/20 text-orange-400 border border-orange-500/30';
     case 'Strategy 11': return 'bg-violet-600/20 text-violet-400 border border-violet-500/30';
     case 'Exit All':   return 'bg-red-600/20 text-red-400 border border-red-500/30';
+    case 'OI Auto Trade': return 'bg-sky-600/20 text-sky-300 border border-sky-500/30';
     default:           return 'bg-gray-600/20 text-gray-400 border border-gray-500/30';
   }
 };

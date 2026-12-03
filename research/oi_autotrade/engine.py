@@ -965,6 +965,26 @@ ENGINE = Engine()
 
 
 # ── read side ───────────────────────────────────────────────────────────────
+def order_tags(db, user_id: int) -> dict:
+    """{zerodha order id: tag} for every LIVE order this desk is responsible for — so Trade
+    History can label them. The buy carries its own tag (OIB<id>) and a desk sell carries
+    OIX<id>, but a sell fired by a GTT reaches Zerodha with NO tag (GTT orders cannot carry
+    one); it is matched here by the order id the desk recorded when the GTT fired and given
+    OIG<id>. A position closed by hand in Kite (EXTERNAL) is not claimed — that sell was yours.
+    Display only: nothing at Zerodha is changed."""
+    from core.models import OIAutoPosition
+    out: dict = {}
+    rows = (db.query(OIAutoPosition.id, OIAutoPosition.entry_order_id, OIAutoPosition.entry_tag,
+                     OIAutoPosition.exit_order_id, OIAutoPosition.exit_reason)
+              .filter(OIAutoPosition.user_id == user_id, OIAutoPosition.mode == "live").all())
+    for pid, eid, etag, xid, why in rows:
+        if eid and not str(eid).startswith("PAPER"):
+            out[str(eid)] = etag or f"OIB{pid}"
+        if xid and not str(xid).startswith("PAPER") and why != "EXTERNAL":
+            out[str(xid)] = f"OIG{pid}"
+    return out
+
+
 def serialize(p) -> dict:
     now = IX.now_ist()
     open_ = p.state in ACTIVE

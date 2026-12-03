@@ -275,6 +275,21 @@ async def get_trade_history(user_id: int = Depends(login_required), db: Session 
             if filtered:
                 history.append({"date": d, "orders": filtered})
 
+    # 4) Label the OI Lab Auto Trade's orders. Its buys are tagged OIB<id>, but the sells its
+    #    GTTs fire reach Zerodha with no tag — match those by order id. Display only; on any
+    #    failure the history is returned exactly as before.
+    try:
+        from research.oi_autotrade.engine import order_tags
+        auto = order_tags(db, user_id)
+        if auto:
+            for day in history:
+                for o in day.get("orders") or []:
+                    t = auto.get(str(o.get("order_id") or ""))
+                    if t and not str(o.get("tag") or "").upper().startswith("OI"):
+                        o["tag"] = t
+    except Exception as e:
+        logger.debug(f"history: oi autotrade labels skipped (non-fatal): {e}")
+
     history.sort(key=lambda d: d.get("date", ""), reverse=True)
     return history
 
