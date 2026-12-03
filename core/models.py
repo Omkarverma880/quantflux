@@ -1466,6 +1466,10 @@ class OIAutoPosition(Base):
 
     target_multiple = Column(Float)
     target_price = Column(Float)
+    stop_price = Column(Float)                              # None = no stop loss
+    # the target / stop rule in force when the position was opened, so a later settings
+    # change never moves the exits of a position that is already open
+    exit_spec = Column(JSONB)
     gtt_id = Column(String(40))
     gtt_status = Column(String(20))
 
@@ -1473,7 +1477,7 @@ class OIAutoPosition(Base):
     exit_placed_at = Column(DateTime)
     exit_price = Column(Float)
     exit_time = Column(DateTime)
-    exit_reason = Column(String(24))                        # TARGET | EXPIRY | MANUAL | EXTERNAL | EXPIRED
+    exit_reason = Column(String(24))                        # TARGET | STOP | EXPIRY | MANUAL | EXTERNAL | EXPIRED
 
     realised_pnl = Column(Float)
     ltp = Column(Float)

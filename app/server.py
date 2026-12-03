@@ -496,6 +496,11 @@ async def lifespan(app: FastAPI):
             "alert_state": "JSONB DEFAULT '{}'::jsonb",
             "auto_fno": "BOOLEAN DEFAULT FALSE",
         })
+        # OI auto-trade v3: optional stop loss and the exit rule each position was opened with
+        _ensure_columns(engine, "oi_auto_position", {
+            "stop_price": "DOUBLE PRECISION",
+            "exit_spec": "JSONB",
+        })
         _ensure_columns(engine, "institutional_stock_activity", {
             "company": "VARCHAR(120)",
             "holding_pct": "NUMERIC(10,4)",

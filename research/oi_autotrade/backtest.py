@@ -34,6 +34,7 @@ import pandas as pd
 
 from core.logger import get_logger
 from research.market_store import store as MS
+from research.oi_autotrade import config as CFG
 from research.oi_autotrade import score_rebuild as RB
 from research.oi_lab import indices as IX
 from research.options_lab.execution import CostModel
@@ -44,7 +45,7 @@ TICK = 0.05
 EXIT_HORIZON_DAYS = 45          # how far past `end` open positions are followed to their exit
 # Lot sizes in force today. A backtest cannot recover the lot size a past contract traded in,
 # so these are a setting, and P&L scales linearly with them.
-LOT_SIZE = {"NIFTY": 65, "SENSEX": 20}
+LOT_SIZE = {"NIFTY": 65, "SENSEX": 20, "BANKNIFTY": 30}
 
 
 @dataclass
@@ -53,18 +54,44 @@ class Config:
     end: str = ""
     indices: tuple = ("NIFTY",)
     score_source: str = "auto"              # tape | rebuilt | auto
-    call_threshold: float = 40.0
-    put_threshold: float = -40.0
+    # Per index: call_threshold, put_threshold, target {kind, value}, stop {enabled, kind,
+    # value}, itm_points, expiry_kind, lots — the same shape the live desk uses. Anything an
+    # index leaves out falls back to the desk defaults.
+    per_index: dict = field(default_factory=dict)
     entry_from: int = 10 * 60
     entry_until: int = 15 * 60 + 15
-    squareoff: int = 15 * 60 + 15
-    target_multiple: float = 2.0
-    expiry_kind: str = "weekly"
-    itm_points: dict = field(default_factory=lambda: {"NIFTY": 0, "SENSEX": 0})
-    lots: dict = field(default_factory=lambda: {"NIFTY": 1, "SENSEX": 1})
+    squareoff: int = 15 * 60 + 25
     lot_size: dict = field(default_factory=lambda: dict(LOT_SIZE))
     slippage_pts: float = 0.5
     with_fidelity: bool = True
+    # Older single-value settings. Still accepted; when given they apply to every index that
+    # does not set its own.
+    call_threshold: Optional[float] = None
+    put_threshold: Optional[float] = None
+    target_multiple: Optional[float] = None
+    expiry_kind: Optional[str] = None
+    itm_points: Optional[dict] = None
+    lots: Optional[dict] = None
+
+    def for_index(self, index: str) -> dict:
+        d = CFG._index_defaults()
+        if self.call_threshold is not None:
+            d["call_threshold"] = float(self.call_threshold)
+        if self.put_threshold is not None:
+            d["put_threshold"] = float(self.put_threshold)
+        if self.target_multiple is not None:
+            d["target"] = {"kind": "multiple", "value": float(self.target_multiple)}
+        if self.expiry_kind:
+            d["expiry_kind"] = self.expiry_kind
+        if self.itm_points and index in self.itm_points:
+            d["itm_points"] = int(self.itm_points[index])
+        if self.lots and index in self.lots:
+            d["lots"] = int(self.lots[index])
+        mine = dict((self.per_index or {}).get(index) or {})
+        for f in ("target", "stop"):
+            if isinstance(mine.get(f), dict):
+                mine[f] = {**d[f], **mine[f]}
+        return {**d, **mine}
 
     def as_dict(self) -> dict:
         d = asdict(self)
@@ -134,6 +161,7 @@ class _Contract:
         self.ts = g["ts"].to_numpy()
         self.open = g["open"].to_numpy(dtype=float)
         self.high = g["high"].to_numpy(dtype=float)
+        self.low = g["low"].to_numpy(dtype=float)
         self.close = g["close"].to_numpy(dtype=float)
 
     def first_at_or_after(self, t: pd.Timestamp) -> Optional[int]:
@@ -141,13 +169,19 @@ class _Contract:
         return i if i < len(self.ts) else None
 
 
-def _simulate(c: _Contract, entry_at: datetime, target_mult: float, expiry: date,
-              squareoff: int, slip: float) -> dict:
+def _simulate(c: _Contract, entry_at: datetime, target_spec: dict, stop_spec: dict,
+              expiry: date, squareoff: int, slip: float) -> dict:
+    """One position, minute by minute, until its target, its stop or its expiry square-off.
+
+    The stop is tested BEFORE the target inside a candle — a candle's high and low carry no
+    order, so the costlier reading is the honest one. A candle that opens below the stop fills
+    at that open, less slippage, as a stop on a gap would."""
     i = c.first_at_or_after(pd.Timestamp(entry_at))
     if i is None or pd.Timestamp(c.ts[i]) - pd.Timestamp(entry_at) > pd.Timedelta(minutes=5):
         return {"ok": False, "why": "no print within five minutes of the signal"}
     fill = round(float(c.open[i]) + slip, 2)
-    target = ceil_tick(fill * target_mult)
+    target = CFG.target_price(fill, target_spec)
+    stop = CFG.stop_price(fill, stop_spec)
     sq_at = pd.Timestamp(datetime.combine(expiry, datetime.min.time())
                          + timedelta(minutes=squareoff))
     last_i = i
@@ -158,9 +192,14 @@ def _simulate(c: _Contract, entry_at: datetime, target_mult: float, expiry: date
             return {"ok": True, "entry": fill, "entry_at": pd.Timestamp(c.ts[i]).to_pydatetime(),
                     "target": target, "exit": px, "exit_at": t.to_pydatetime(),
                     "reason": "EXPIRY", "peak": float(c.high[i + 1:j + 1].max()) if j > i else fill}
+        if stop is not None and float(c.low[j]) <= stop:
+            px = max(round(min(stop, float(c.open[j])) - slip, 2), TICK)
+            return {"ok": True, "entry": fill, "entry_at": pd.Timestamp(c.ts[i]).to_pydatetime(),
+                    "target": target, "stop": stop, "exit": px, "exit_at": t.to_pydatetime(),
+                    "reason": "STOP", "peak": float(c.high[i + 1:j + 1].max())}
         if float(c.high[j]) >= target:
             return {"ok": True, "entry": fill, "entry_at": pd.Timestamp(c.ts[i]).to_pydatetime(),
-                    "target": target, "exit": target, "exit_at": t.to_pydatetime(),
+                    "target": target, "stop": stop, "exit": target, "exit_at": t.to_pydatetime(),
                     "reason": "TARGET", "peak": float(c.high[i + 1:j + 1].max())}
         last_i = j
     # the store ran out before the square-off minute
@@ -259,9 +298,11 @@ def run(cfg: Config, db=None, progress=None) -> dict:
         contracts = {c: _Contract(g) for c, g in opts.groupby("contract")}
         opt_days = sorted(opts["date"].unique())
         days = sorted(d for d in spot["date"].unique() if start <= d <= end)
-        lots = int((cfg.lots or {}).get(index, 1))
+        ic = cfg.for_index(index)
+        lots = int(ic.get("lots") or 1)
         lot = int((cfg.lot_size or {}).get(index, LOT_SIZE.get(index, 1)))
         qty = lots * lot
+        call_th, put_th = float(ic["call_threshold"]), float(ic["put_threshold"])
 
         for di, d in enumerate(days):
             if progress:
@@ -299,9 +340,9 @@ def run(cfg: Config, db=None, progress=None) -> dict:
                         rebuilt_scores[m] = sc
                 if sc is None:
                     continue
-                if found["CE"] is None and sc >= cfg.call_threshold:
+                if found["CE"] is None and sc >= call_th:
                     found["CE"] = (m, sc)
-                if found["PE"] is None and sc <= cfg.put_threshold:
+                if found["PE"] is None and sc <= put_th:
                     found["PE"] = (m, sc)
                 if found["CE"] and found["PE"]:
                     break
@@ -310,7 +351,7 @@ def run(cfg: Config, db=None, progress=None) -> dict:
                 rb = {m: v["score"] for m in sorted(recorded)
                       if cfg.entry_from <= m <= cfg.entry_until
                       for v in [rebuilder.score(m)] if v and v["score"] is not None}
-                f = RB.fidelity(recorded, rb, cfg.call_threshold, cfg.put_threshold)
+                f = RB.fidelity(recorded, rb, call_th, put_th)
                 if f:
                     fidelity_days.append({"index": index, "date": str(d), **f})
 
@@ -324,9 +365,9 @@ def run(cfg: Config, db=None, progress=None) -> dict:
                     continue
                 spx = float(spot_m.iloc[-1]["close"])
                 exp = _expiry_for(list(o_day["expiry_date"].dropna().unique()),
-                                  cfg.expiry_kind, d)
+                                  ic["expiry_kind"], d)
                 if exp is None:
-                    skipped.append((f"{index}: the {cfg.expiry_kind} expiry is not in the "
+                    skipped.append((f"{index}: the {ic['expiry_kind']} expiry is not in the "
                                     f"store for that day", 1))
                     continue
                 listed = sorted(o_day[(o_day["expiry_date"] == exp)
@@ -336,7 +377,7 @@ def run(cfg: Config, db=None, progress=None) -> dict:
                     continue
                 atm = float(min(listed, key=lambda k: abs(float(k) - spx)))
                 # the same rule as the live desk: ITM is below ATM for a call, above for a put
-                pts = int((cfg.itm_points or {}).get(index, 0))
+                pts = int(ic.get("itm_points") or 0)
                 want = atm - pts if side == "CE" else atm + pts
                 strike = float(min(listed, key=lambda k: abs(float(k) - want)))
                 if abs(strike - want) > 1e-6:
@@ -350,7 +391,7 @@ def run(cfg: Config, db=None, progress=None) -> dict:
                     continue
                 cname = row.iloc[0]["contract"]
                 fill_at = datetime.combine(d, datetime.min.time()) + timedelta(minutes=m + 1)
-                sim = _simulate(contracts[cname], fill_at, cfg.target_multiple, exp,
+                sim = _simulate(contracts[cname], fill_at, ic["target"], ic["stop"], exp,
                                 cfg.squareoff, cfg.slippage_pts)
                 if not sim["ok"]:
                     skipped.append((f"{index}: {sim['why']}", 1))
@@ -366,7 +407,8 @@ def run(cfg: Config, db=None, progress=None) -> dict:
                     "expiry": str(exp),
                     "qty": qty, "entry": sim["entry"],
                     "entry_at": sim["entry_at"].strftime("%Y-%m-%d %H:%M"),
-                    "target": sim["target"], "exit": round(sim["exit"], 2),
+                    "target": sim["target"], "stop": sim.get("stop"),
+                    "exits": CFG.describe_exits(ic), "exit": round(sim["exit"], 2),
                     "exit_at": sim["exit_at"].strftime("%Y-%m-%d %H:%M"),
                     "exit_reason": sim["reason"],
                     "held_days": (sim["exit_at"].date() - sim["entry_at"].date()).days,
@@ -412,6 +454,7 @@ def run(cfg: Config, db=None, progress=None) -> dict:
 
     tgt = [t for t in done if t["exit_reason"] == "TARGET"]
     exp_ = [t for t in done if t["exit_reason"] == "EXPIRY"]
+    stp = [t for t in done if t["exit_reason"] == "STOP"]
     half = len(done) // 2
     reasons: dict[str, int] = {}
     for w, n in skipped:
@@ -440,7 +483,10 @@ def run(cfg: Config, db=None, progress=None) -> dict:
         "by_index": group("index"), "by_side": group("side"),
         "by_source": group("score_source"),
         "exits": {
-            "target_hits": len(tgt), "expiries": len(exp_),
+            "target_hits": len(tgt), "expiries": len(exp_), "stops": len(stp),
+            "stop_rate_pct": round(100.0 * len(stp) / len(done), 1) if done else None,
+            "avg_stop_pnl": (round(float(np.mean([t["pnl_rs"] for t in stp])), 0)
+                             if stp else None),
             "target_rate_pct": round(100.0 * len(tgt) / len(done), 1) if done else None,
             "avg_days_to_target": (round(float(np.mean([t["held_days"] for t in tgt])), 1)
                                    if tgt else None),
@@ -463,10 +509,18 @@ def run(cfg: Config, db=None, progress=None) -> dict:
         "fidelity": fid,
         "verdict": _verdict(overall, len(curve)),
         "config": cfg.as_dict(),
+        "settings": {k: {"call": cfg.for_index(k)["call_threshold"],
+                         "put": cfg.for_index(k)["put_threshold"],
+                         "strike": ("ATM" if not cfg.for_index(k)["itm_points"]
+                                    else f"ITM {cfg.for_index(k)['itm_points']}"),
+                         "expiry": cfg.for_index(k)["expiry_kind"],
+                         "exits": CFG.describe_exits(cfg.for_index(k))}
+                     for k in cfg.indices},
         "notes": [
-            "Fills: signal at minute m, bought at the open of m+1 plus slippage. The target "
-            "GTT is checked from m+2 and fills at the target. Expiry square-off at the open of "
-            "the square-off minute, less slippage.",
+            "Fills: signal at minute m, bought at the open of m+1 plus slippage. The exits are "
+            "checked from m+2: the stop before the target inside a candle, a gap below the stop "
+            "filling at the open. Expiry square-off at the open of the square-off minute, less "
+            "slippage.",
             "Lot sizes are a setting — a stored contract carries none, and past lot sizes "
             "differed. P&L scales linearly with them.",
             "Positions still open when the stored data ends are listed but left out of every "

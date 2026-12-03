@@ -635,6 +635,7 @@ export const api = {
   oiAutoConfig: (updates) => request('/index-strategy/oi-lab/autotrade/config', { method: 'POST', body: JSON.stringify({ updates: updates || {} }) }),
   oiAutoPositions: (day) => request(`/index-strategy/oi-lab/autotrade/positions${day ? `?day=${encodeURIComponent(day)}` : ''}`),
   oiAutoSquareoff: (id) => request(`/index-strategy/oi-lab/autotrade/positions/${id}/squareoff`, { method: 'POST' }),
+  oiAutoUpdateExits: (id, body) => request(`/index-strategy/oi-lab/autotrade/positions/${id}/exits`, { method: 'POST', body: JSON.stringify(body || {}) }),
   oiAutoBacktest: (config) => request('/index-strategy/oi-lab/autotrade/backtest', { method: 'POST', body: JSON.stringify({ config: config || {} }) }),
   oiAutoBacktestJob: (id) => request(`/index-strategy/oi-lab/autotrade/backtest/${id}`),
   oiBiasMeta: () => request('/index-strategy/oi-lab/bias-tape/meta'),

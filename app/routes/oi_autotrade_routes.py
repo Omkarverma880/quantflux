@@ -5,6 +5,7 @@ API routes for the OI bias auto-trader (OI Lab → Auto Trade).
     POST /config                  change settings; mode is paper/live and stays as set
     GET  /positions               history, optionally for one date
     POST /positions/{id}/squareoff  manual exit: cancels that position's GTT, then sells it
+    POST /positions/{id}/exits    move an open position's target and/or stop loss
     POST /backtest                start a backtest job
     GET  /backtest/{job_id}       poll it
 
@@ -93,6 +94,12 @@ class RunReq(BaseModel):
     config: dict = {}
 
 
+class ExitsReq(BaseModel):
+    target_price: float | None = None
+    stop_price: float | None = None
+    clear_stop: bool = False
+
+
 @router.get("/desk")
 @safe("desk")
 def desk(user_id: int = Depends(login_required), db: Session = Depends(get_db)):
@@ -130,6 +137,15 @@ def squareoff(pos_id: int, user_id: int = Depends(login_required),
     return {"status": "ok", **E.ENGINE.square_off(db, user_id, _broker(db, user_id), pos_id)}
 
 
+@router.post("/positions/{pos_id}/exits")
+@safe("exits")
+def exits(pos_id: int, req: ExitsReq, user_id: int = Depends(login_required),
+          db: Session = Depends(get_db)):
+    out = E.ENGINE.update_exits(db, user_id, _broker(db, user_id), pos_id,
+                                req.target_price, req.stop_price, bool(req.clear_stop))
+    return {"status": "ok" if out.get("ok") else "error", **out}
+
+
 # ── backtest jobs ───────────────────────────────────────────────────────────
 _jobs: dict[str, dict] = {}
 _jobs_lock = threading.Lock()
@@ -137,36 +153,55 @@ MAX_JOBS = 20
 
 
 def _build_cfg(c: dict) -> BT.Config:
+    """The backtest takes the same per-index settings as the desk, validated by the same rules.
+
+    {start, end, indices: [...], score_source, per_index: {NIFTY: {call_threshold, put_threshold,
+    target, stop, itm_points, expiry_kind, lots}, ...}, entry_from, entry_until, squareoff,
+    lot_size, slippage_pts, with_fidelity}. The older flat keys (call_threshold, target_multiple,
+    itm_points, lots, ...) are still read and applied to every index that does not set its own.
+    """
     start, end = str(c.get("start", "")), str(c.get("end", ""))
     date.fromisoformat(start), date.fromisoformat(end)
     idx = tuple(i.upper() for i in (c.get("indices") or ["NIFTY"]) if i.upper() in CFG.INDICES)
     if not idx:
-        raise ValueError("choose NIFTY, SENSEX or both")
+        raise ValueError(f"choose at least one of {', '.join(CFG.INDICES)}")
     src = str(c.get("score_source", "auto")).lower()
     if src not in ("tape", "rebuilt", "auto"):
         raise ValueError("score source must be tape, rebuilt or auto")
-    cl = CFG.clean({k: c[k] for k in ("call_threshold", "put_threshold", "entry_from",
-                                      "entry_until", "squareoff", "target_multiple",
-                                      "expiry_kind") if k in c})
-    lots = {k.upper(): max(1, min(int(v), 50)) for k, v in (c.get("lots") or {}).items()}
-    itm = {}
-    for k, v in (c.get("itm_points") or {}).items():
-        k, v = k.upper(), int(v)
-        if k in CFG.ITM_POINTS and v not in CFG.ITM_POINTS[k]:
-            raise ValueError(f"{k} strike must be ATM or ITM "
-                             f"{', '.join(str(x) for x in CFG.ITM_POINTS[k] if x)}")
-        itm[k] = v
+
+    # flat keys from older clients become per-index entries
+    flat = {}
+    for k in ("call_threshold", "put_threshold", "expiry_kind"):
+        if k in c:
+            flat[k] = c[k]
+    if "target_multiple" in c:
+        flat["target"] = {"kind": "multiple", "value": c["target_multiple"]}
+    per = {}
+    for k in idx:
+        e = dict(flat)
+        if k in (c.get("itm_points") or {}):
+            e["itm_points"] = c["itm_points"][k]
+        if k in (c.get("lots") or {}):
+            e["lots"] = c["lots"][k]
+        e.update({f: v for f, v in ((c.get("per_index") or {}).get(k) or {}).items()
+                  if f in ("call_threshold", "put_threshold", "target", "stop", "itm_points",
+                           "expiry_kind", "lots")})
+        per[k] = e
+    cl = CFG.clean({"indices": per,
+                    **{k: c[k] for k in ("entry_from", "entry_until", "squareoff") if k in c}})
+    per_index = {k: {**CFG._index_defaults(), **v} for k, v in cl["indices"].items()}
+    for k, v in per_index.items():
+        v.pop("mode", None)
+        v.pop("enabled", None)
+    entry_from = cl.get("entry_from", 600)
+    entry_until = cl.get("entry_until", 915)
+    if entry_from >= entry_until:
+        raise ValueError("the entry window must start before it ends")
     lot_size = {k.upper(): max(1, min(int(v), 5000)) for k, v in (c.get("lot_size") or {}).items()}
     return BT.Config(
-        start=start, end=end, indices=idx, score_source=src,
-        call_threshold=cl.get("call_threshold", 40.0),
-        put_threshold=cl.get("put_threshold", -40.0),
-        entry_from=cl.get("entry_from", 600), entry_until=cl.get("entry_until", 915),
-        squareoff=cl.get("squareoff", 915),
-        target_multiple=cl.get("target_multiple", 2.0),
-        expiry_kind=cl.get("expiry_kind", "weekly"),
-        itm_points={**{"NIFTY": 0, "SENSEX": 0}, **itm},
-        lots={**{"NIFTY": 1, "SENSEX": 1}, **lots},
+        start=start, end=end, indices=idx, score_source=src, per_index=per_index,
+        entry_from=entry_from, entry_until=entry_until,
+        squareoff=cl.get("squareoff", CFG.DEFAULTS["squareoff"]),
         lot_size={**BT.LOT_SIZE, **lot_size},
         slippage_pts=max(0.0, min(float(c.get("slippage_pts", 0.5)), 20.0)),
         with_fidelity=bool(c.get("with_fidelity", True)),

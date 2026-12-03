@@ -2,10 +2,13 @@
 OI bias auto-trader — the paper/live desk.
 
 THE RULE
-    From 10:00, read the OI Lab's "who is in control" score for NIFTY and SENSEX from the bias
-    tape. Score >= +40 buys the ATM call; score <= -40 buys the ATM put. One call and one put
-    per index per day, at most. No stop loss. A GTT sells at target_multiple x the fill price.
-    Anything not filled by its expiry day is squared off at 15:15 on that day.
+    From 10:00, read the OI Lab's "who is in control" score for each enabled index (NIFTY,
+    SENSEX, BANKNIFTY) from the bias tape — each index on its OWN score and its own settings.
+    Score >= the index's call threshold buys its call; <= its put threshold buys its put. One
+    call and one put per index per day, at most. A GTT sells at the target (a multiple of the
+    fill, the fill plus points, or the fill plus a percentage). With the stop switched on, the
+    GTT is an OCO: stop and target, and whichever fires cancels the other. Anything still open
+    on its expiry day is squared off at the square-off time.
 
 THE SAFETY RULES, which matter more than the trading rule
     Intent before order   The position row is committed as PENDING_ENTRY, with its Kite tag,
@@ -55,6 +58,9 @@ _paper_candle_at: dict[int, float] = {}
 _paper_scanned_to: dict[int, datetime] = {}     # last candle a paper position has been checked to
 _gtt_retry_at: dict[int, float] = {}
 GTT_RETRY_EVERY_S = 60
+# GTT legs are LIMIT orders. The stop leg sells this far under its trigger so that a fast fall
+# still fills instead of resting above the market.
+STOP_LIMIT_BUFFER = 0.05
 GTT_PLACE_FAILED = "the target GTT could not be placed"
 
 
@@ -195,6 +201,28 @@ def _quote(broker, rows: list[tuple[str, str]]) -> dict:
     return out
 
 
+def _place_oco(broker, pos, ltp: float) -> str:
+    """Stop + target as ONE two-leg GTT, so Zerodha cancels the other leg the instant one
+    fires and the position can never be sold twice.
+
+    The broker's own ``place_oco_gtt`` sends a MARKET stop leg and a CNC product, which suit
+    the equity strategy it was written for, not a carried option; it is left untouched and the
+    two-leg GTT is placed here instead, with both legs LIMIT and NRML."""
+    from config import settings
+    if settings.PAPER_TRADE:                     # mirrors Broker.place_gtt in app paper mode
+        return f"PAPER-OCO-{pos.id}"
+    stop, target = float(pos.stop_price), float(pos.target_price)
+    stop_limit = max(TICK, CFG._floor_tick(stop * (1 - STOP_LIMIT_BUFFER)))
+    leg = {"transaction_type": "SELL", "quantity": int(pos.qty), "order_type": "LIMIT",
+           "product": "NRML"}
+    kite = broker.kite
+    res = kite.place_gtt(trigger_type=kite.GTT_TYPE_OCO, tradingsymbol=pos.tradingsymbol,
+                         exchange=pos.exchange, trigger_values=[stop, target],
+                         last_price=float(ltp),
+                         orders=[{**leg, "price": stop_limit}, {**leg, "price": target}])
+    return str(res.get("trigger_id") if isinstance(res, dict) else res)
+
+
 # ── the score ───────────────────────────────────────────────────────────────
 def latest_score(db, index: str, now: datetime, max_age_min: int) -> dict:
     """The newest bias-tape reading for today, and whether it is fresh enough to act on."""
@@ -235,6 +263,11 @@ class Engine:
 
             snap = Snapshot(broker)
             managed = self._manage(db, user_id, broker, cfg, now, active, snap)
+            if cfg["running"] and now.weekday() < 5:
+                # the tape rolls the session back on a failed write — so nothing of ours may
+                # be pending when it runs
+                db.commit()
+                self._record_extra_tapes(db, broker, cfg)
             entries = (self._entries(db, user_id, broker, cfg, now, snap)
                        if cfg["running"] else {"state": "auto-entry is switched off"})
             _status[user_id] = {"at": now.strftime("%H:%M:%S"), "managed": managed,
@@ -250,6 +283,23 @@ class Engine:
             return _status[user_id]
         finally:
             lock.release()
+
+    @staticmethod
+    def _record_extra_tapes(db, broker, cfg: dict) -> None:
+        """The bias tape records NIFTY and SENSEX on its own. Any other enabled index (today:
+        BANKNIFTY) needs its score recorded too, or it would never have one to trade on. This
+        calls the tape's existing ``record`` for that index only — the tape module and the OI
+        Lab are not changed, and ``record`` already limits itself to one write per minute."""
+        try:
+            from research.oi_lab import bias_tape as TAPE
+            extra = [k for k in CFG.INDICES
+                     if k not in TAPE.DEFAULT_INDICES and CFG.index_cfg(cfg, k).get("enabled")]
+            if not extra:
+                return
+            from research.oi_lab.live import SERVICE
+            TAPE.record(db, broker, SERVICE, indices=extra)
+        except Exception as exc:
+            logger.debug("extra bias tape recording failed: %s", exc)
 
     # ── entries ──
     def _entries(self, db, user_id: int, broker, cfg: dict, now: datetime, snap) -> dict:
@@ -271,7 +321,7 @@ class Engine:
             live_ok, live_why = _live_allowed(user_id)
 
         for index in CFG.INDICES:
-            icfg = cfg["indices"].get(index) or {}
+            icfg = CFG.index_cfg(cfg, index)
             mode = modes[index]
             if not icfg.get("enabled"):
                 out[index] = {"state": "switched off", "mode": mode}
@@ -279,13 +329,14 @@ class Engine:
             sc = latest_score(db, index, now, cfg["score_max_age_min"])
             # each index trades on its OWN score: NIFTY's score never opens a SENSEX trade
             out[index] = {"score": sc.get("score"), "score_time": sc.get("time"),
-                          "score_ok": sc["ok"], "why": sc.get("why"), "mode": mode}
+                          "score_ok": sc["ok"], "why": sc.get("why"), "mode": mode,
+                          "call_at": icfg["call_threshold"], "put_at": icfg["put_threshold"]}
             if not sc["ok"]:
                 continue
             want = []
-            if sc["score"] >= cfg["call_threshold"]:
+            if sc["score"] >= icfg["call_threshold"]:
                 want.append("CE")
-            if sc["score"] <= cfg["put_threshold"]:
+            if sc["score"] <= icfg["put_threshold"]:
                 want.append("PE")
             for side in want:
                 row = (db.query(OIAutoPosition)
@@ -314,7 +365,7 @@ class Engine:
         spot_px = CT.spot(broker, index) or sc.get("spot")
         if not spot_px:
             return "no index price"
-        c = CT.resolve(broker, index, side, spot_px, cfg["expiry_kind"],
+        c = CT.resolve(broker, index, side, spot_px, icfg["expiry_kind"],
                        int(icfg.get("itm_points") or 0), now.date())
         if not c["ok"]:
             return c["why"]
@@ -338,7 +389,9 @@ class Engine:
         row.lot_size = c["lot_size"]
         row.lots = lots
         row.qty = qty
-        row.target_multiple = cfg["target_multiple"]
+        tgt = dict(icfg["target"])
+        row.target_multiple = float(tgt["value"]) if tgt["kind"] == "multiple" else None
+        row.exit_spec = {"target": tgt, "stop": dict(icfg["stop"])}
         row.entry_attempts = (row.entry_attempts or 0) + 1
         row.entry_placed_at = now
         row.entry_order_id = None
@@ -353,7 +406,7 @@ class Engine:
         row.entry_tag = f"OIB{row.id}"
         _ev(row, "SIGNAL", score=sc["score"], at_minute=sc["time"], spot=spot_px,
             contract=c["tradingsymbol"], strike_choice=c["moneyness"], atm=c["atm"],
-            qty=qty, mode=mode,
+            exits=CFG.describe_exits(icfg), qty=qty, mode=mode,
             attempt=row.entry_attempts)
         db.commit()                                 # intent is durable before the order
 
@@ -366,9 +419,9 @@ class Engine:
                 db.commit()
                 return "paper: no price for the contract"
             self._filled(db, row, float(px), qty, now, order_id=f"PAPER-{row.entry_tag}")
-            row.gtt_id = f"PAPER-GTT-{row.id}"
+            row.gtt_id = f"PAPER-{'OCO' if row.stop_price else 'GTT'}-{row.id}"
             row.gtt_status = "simulated"
-            _ev(row, "GTT_SIMULATED", target=row.target_price)
+            _ev(row, "GTT_SIMULATED", target=row.target_price, stop=row.stop_price)
             db.commit()
             return f"paper: bought {row.tradingsymbol} at {row.entry_price}"
 
@@ -400,13 +453,17 @@ class Engine:
         row.qty = int(qty)
         row.entry_time = now
         row.entry_order_id = row.entry_order_id or order_id
-        row.target_price = ceil_tick(row.entry_price * float(row.target_multiple or 2.0))
+        spec = row.exit_spec or {"target": {"kind": "multiple",
+                                            "value": float(row.target_multiple or 2.0)},
+                                 "stop": {"enabled": False}}
+        row.target_price = CFG.target_price(row.entry_price, spec.get("target") or {})
+        row.stop_price = CFG.stop_price(row.entry_price, spec.get("stop") or {})
         row.peak_price = row.entry_price
         row.ltp = row.entry_price
         row.ltp_at = now
         row.state = "OPEN"
         _ev(row, "FILLED", price=row.entry_price, qty=row.qty, order_id=row.entry_order_id,
-            target=row.target_price)
+            target=row.target_price, stop=row.stop_price)
 
     # ── managing what is open ──
     def _manage(self, db, user_id, broker, cfg, now, active, snap) -> list:
@@ -497,15 +554,24 @@ class Engine:
             _ev(pos, "TARGET_BEFORE_GTT", ltp=ltp, target=pos.target_price)
             self._send_exit(broker, pos, "TARGET", snap, skip_gtt=True)
             return
+        if pos.stop_price and ltp and float(ltp) <= float(pos.stop_price):
+            # it fell through the stop before the GTT could be placed: sell now
+            _ev(pos, "STOP_BEFORE_GTT", ltp=ltp, stop=pos.stop_price)
+            self._send_exit(broker, pos, "STOP", snap, skip_gtt=True)
+            return
         try:
-            gid = broker.place_gtt(tradingsymbol=pos.tradingsymbol, exchange=pos.exchange,
-                                   trigger_price=float(pos.target_price),
-                                   last_price=float(ltp), quantity=int(pos.qty), side="SELL",
-                                   product="NRML", order_type="LIMIT",
-                                   price=float(pos.target_price))
+            if pos.stop_price:
+                gid = _place_oco(broker, pos, float(ltp))
+            else:
+                gid = broker.place_gtt(tradingsymbol=pos.tradingsymbol, exchange=pos.exchange,
+                                       trigger_price=float(pos.target_price),
+                                       last_price=float(ltp), quantity=int(pos.qty),
+                                       side="SELL", product="NRML", order_type="LIMIT",
+                                       price=float(pos.target_price))
             pos.gtt_id = str(gid)
             pos.gtt_status = "active"
-            _ev(pos, "GTT_PLACED", gtt_id=pos.gtt_id, trigger=pos.target_price, qty=pos.qty)
+            _ev(pos, "GTT_PLACED", gtt_id=pos.gtt_id, kind="OCO" if pos.stop_price else "single",
+                trigger=pos.target_price, stop=pos.stop_price, qty=pos.qty)
             # Only the "could not be placed" problem is solved by placing it. A sell that RMS
             # rejected is a different signal about the account and stays flagged.
             if pos.needs_attention and (pos.attention or "").startswith(GTT_PLACE_FAILED):
@@ -551,15 +617,18 @@ class Engine:
             return
 
         if pos.mode == "paper":
-            self._paper_target(broker, now, pos, q)
+            self._paper_exits(broker, now, pos, q)
             return
         self._reconcile_live(broker, now, pos, q, snap)
 
-    def _paper_target(self, broker, now, pos, q) -> None:
+    def _paper_exits(self, broker, now, pos, q) -> None:
         """Would the GTT have fired? Read the minute candles since entry, not just the LTP —
-        a spike between two ticks still fills a real GTT."""
+        a spike between two ticks still fills a real GTT. Within one candle the STOP is tested
+        before the target: a candle's high and low carry no order, so the costlier reading is
+        the honest one. A candle that opens below the stop fills at that open."""
         target = float(pos.target_price)
-        hit_px, hit_at = None, None
+        stop = float(pos.stop_price) if pos.stop_price else None
+        hit_px, hit_at, hit_why = None, None, None
         last = _paper_candle_at.get(pos.id, 0)
         if pos.instrument_token and _time.time() - last >= PAPER_CANDLE_EVERY_S:
             _paper_candle_at[pos.id] = _time.time()
@@ -571,19 +640,28 @@ class Engine:
                     if isinstance(last_dt, datetime):
                         _paper_scanned_to[pos.id] = last_dt.replace(tzinfo=None)
                 for r in rows:
+                    if hit_px is not None:
+                        break
                     h = float(r.get("high") or 0)
+                    lo = float(r.get("low") or h)
+                    op = float(r.get("open") or h)
                     pos.peak_price = max(float(pos.peak_price or 0), h)
-                    if hit_px is None and h >= target:
-                        hit_px, hit_at = target, r.get("date")
+                    if stop is not None and lo <= stop:
+                        hit_px, hit_at, hit_why = min(stop, op) if op > 0 else stop, r.get("date"), "STOP"
+                    elif h >= target:
+                        hit_px, hit_at, hit_why = target, r.get("date"), "TARGET"
             except Exception as exc:
                 logger.debug("paper candles failed for #%s: %s", pos.id, exc)
-        if hit_px is None and q.get("ltp") and float(q["ltp"]) >= target:
-            hit_px, hit_at = target, now
+        ltp = q.get("ltp")
+        if hit_px is None and ltp and stop is not None and float(ltp) <= stop:
+            hit_px, hit_at, hit_why = float(ltp), now, "STOP"
+        if hit_px is None and ltp and float(ltp) >= target:
+            hit_px, hit_at, hit_why = target, now, "TARGET"
         if hit_px is not None:
             when = hit_at if isinstance(hit_at, datetime) else now
             if getattr(when, "tzinfo", None) is not None:
                 when = when.replace(tzinfo=None)
-            self._closed(pos, hit_px, "TARGET", when)
+            self._closed(pos, hit_px, hit_why, when)
 
     def _reconcile_live(self, broker, now, pos, q, snap) -> None:
         gtts = snap.gtts()
@@ -596,25 +674,27 @@ class Engine:
             _ev(pos, "GTT_STATUS", status=status)
 
         if status == "triggered":
-            oid = self._gtt_order_id(g)
+            oid, leg = self._gtt_fired(g)
             o = snap.order(order_id=oid) if oid else None
             if o is not None:
                 st = str(o.get("status") or "").upper()
                 if st == "COMPLETE":
-                    self._closed(pos, float(o.get("average_price") or pos.target_price),
-                                 "TARGET", now, order_id=str(oid))
+                    ref = pos.target_price if leg == "TARGET" else pos.stop_price
+                    self._closed(pos, float(o.get("average_price") or ref or 0),
+                                 leg, now, order_id=str(oid))
                     return
                 if st in ("REJECTED", "CANCELLED"):
-                    _attention(pos, f"the target GTT fired but its sell order was {st.lower()} "
-                                    f"({o.get('status_message')}). Re-arming the target.")
+                    _attention(pos, f"the {leg.lower()} GTT fired but its sell order was "
+                                    f"{st.lower()} ({o.get('status_message')}). Re-arming the "
+                                    f"exits.")
                     pos.gtt_id = None
                     self._arm_gtt(broker, pos, snap)
                     return
                 pos.state = "EXIT_PENDING"
                 pos.exit_order_id = str(oid)
-                pos.exit_reason = "TARGET"
+                pos.exit_reason = leg
                 pos.exit_placed_at = now
-                _ev(pos, "TARGET_ORDER_WORKING", order_id=str(oid), status=st)
+                _ev(pos, f"{leg}_ORDER_WORKING", order_id=str(oid), status=st)
                 return
 
         held = snap.net_qty(pos.tradingsymbol)
@@ -623,10 +703,15 @@ class Engine:
             # was closed by hand in Kite. Find the sell, if there is one, for the price.
             sell = self._find_sell(snap, pos)
             px = float((sell or {}).get("average_price") or pos.ltp or pos.target_price)
-            near_target = abs(px - float(pos.target_price)) <= max(1.0, 0.01 * px)
-            self._closed(pos, px, "TARGET" if near_target else "EXTERNAL", now,
-                         order_id=(sell or {}).get("order_id"))
-            if not near_target:
+            tol = max(1.0, 0.01 * px)
+            near_target = abs(px - float(pos.target_price)) <= tol
+            # a stop leg sells up to STOP_LIMIT_BUFFER under its trigger
+            near_stop = bool(pos.stop_price) and (
+                float(pos.stop_price) * (1 - STOP_LIMIT_BUFFER) - tol <= px
+                <= float(pos.stop_price) + tol)
+            why = "TARGET" if near_target else "STOP" if near_stop else "EXTERNAL"
+            self._closed(pos, px, why, now, order_id=(sell or {}).get("order_id"))
+            if why == "EXTERNAL":
                 _attention(pos, "the position was closed outside the desk (manually in Kite?)")
             return
 
@@ -636,18 +721,25 @@ class Engine:
                     _ev(pos, "GTT_LOST", status=status)
                 pos.gtt_id = None
                 self._arm_gtt(broker, pos, snap)
-            # no GTT and price through the target: take it ourselves
-            if not pos.gtt_id and q.get("ltp") and float(q["ltp"]) >= float(pos.target_price):
-                self._send_exit(broker, pos, "TARGET", snap, skip_gtt=True)
+            # no GTT and price through an exit: take it ourselves
+            if not pos.gtt_id and q.get("ltp"):
+                if float(q["ltp"]) >= float(pos.target_price):
+                    self._send_exit(broker, pos, "TARGET", snap, skip_gtt=True)
+                elif pos.stop_price and float(q["ltp"]) <= float(pos.stop_price):
+                    self._send_exit(broker, pos, "STOP", snap, skip_gtt=True)
 
     @staticmethod
-    def _gtt_order_id(g: dict) -> Optional[str]:
-        for o in (g or {}).get("orders") or []:
+    def _gtt_fired(g: dict) -> tuple[Optional[str], str]:
+        """The order a triggered GTT placed, and which exit it was. In an OCO the legs are in
+        ascending trigger order — the stop first, the target second."""
+        orders = (g or {}).get("orders") or []
+        two_leg = len(orders) >= 2 or "two" in str((g or {}).get("type") or "").lower()
+        for i, o in enumerate(orders):
             res = (o or {}).get("result") or {}
             oid = ((res.get("order_result") or {}).get("order_id")) or res.get("order_id")
             if oid:
-                return str(oid)
-        return None
+                return str(oid), ("STOP" if (two_leg and i == 0) else "TARGET")
+        return None, "TARGET"
 
     @staticmethod
     def _find_sell(snap, pos) -> Optional[dict]:
@@ -762,6 +854,79 @@ class Engine:
         logger.info("oi autotrade #%s closed %s at %s (%s) pnl %s",
                     pos.id, pos.tradingsymbol, pos.exit_price, reason, pos.realised_pnl)
 
+    # ── change the target / stop of an open position, from the UI ──
+    def update_exits(self, db, user_id: int, broker, pos_id: int,
+                     target_price: Optional[float], stop_price: Optional[float],
+                     clear_stop: bool = False) -> dict:
+        """Move the exits of one open position. Live: the old GTT is cancelled and confirmed
+        gone BEFORE the new one is placed, so two exits can never rest at once; if the old one
+        fired in the meantime, nothing is changed."""
+        from core.models import OIAutoPosition
+        lock = _lock_for(user_id)
+        with lock:
+            pos = (db.query(OIAutoPosition)
+                     .filter(OIAutoPosition.id == pos_id,
+                             OIAutoPosition.user_id == user_id).first())
+            if pos is None:
+                raise ValueError("no such position")
+            if pos.state != "OPEN":
+                raise ValueError("only an open position's exits can be changed")
+            new_t = round_tick(float(target_price)) if target_price is not None else float(pos.target_price)
+            new_s = (None if clear_stop else
+                     round_tick(float(stop_price)) if stop_price is not None else pos.stop_price)
+            q = _quote(broker, [(pos.exchange, pos.tradingsymbol)]).get(pos.tradingsymbol, {}) \
+                if broker else {}
+            ltp = q.get("ltp") or pos.ltp
+            if new_t <= 0:
+                raise ValueError("the target must be above zero")
+            if ltp and new_t <= float(ltp):
+                raise ValueError(f"the target {new_t:g} is at or below the current price "
+                                 f"{float(ltp):g} — use Square off to exit now")
+            if new_s is not None:
+                if new_s <= 0:
+                    raise ValueError("the stop must be above zero")
+                if new_s >= new_t:
+                    raise ValueError("the stop must be below the target")
+                if ltp and new_s >= float(ltp):
+                    raise ValueError(f"the stop {new_s:g} is at or above the current price "
+                                     f"{float(ltp):g} — use Square off to exit now")
+            old_t, old_s = pos.target_price, pos.stop_price
+            if pos.mode == "live":
+                if broker is None:
+                    raise ValueError("Zerodha is not connected")
+                ok, why = _live_allowed(user_id)
+                if not ok:
+                    raise ValueError(f"live change refused: {why}")
+                snap = Snapshot(broker)
+                if pos.gtt_id and not str(pos.gtt_id).startswith("PAPER"):
+                    try:
+                        broker.delete_gtt(pos.gtt_id)
+                    except Exception as exc:
+                        raise ValueError(f"could not cancel the current GTT: {exc}") from None
+                    g = (snap.gtts() or {}).get(str(pos.gtt_id))
+                    st = str((g or {}).get("status") or "").lower()
+                    if st == "triggered":
+                        _ev(pos, "EXIT_CHANGE_ABORTED", why="the existing GTT fired first")
+                        db.commit()
+                        raise ValueError("the existing GTT fired before it could be changed — "
+                                         "the position is being exited; nothing was changed")
+                    if st == "active":
+                        raise ValueError("the existing GTT is still active after cancelling — "
+                                         "nothing was changed")
+                pos.target_price, pos.stop_price = new_t, new_s
+                pos.gtt_id, pos.gtt_status = None, None
+                _gtt_retry_at.pop(pos.id, None)
+                self._arm_gtt(broker, pos, snap)
+            else:
+                pos.target_price, pos.stop_price = new_t, new_s
+                pos.gtt_id = f"PAPER-{'OCO' if new_s else 'GTT'}-{pos.id}"
+            _ev(pos, "EXITS_CHANGED", target_from=old_t, target_to=new_t,
+                stop_from=old_s, stop_to=new_s, gtt_id=pos.gtt_id)
+            db.commit()
+            return {"ok": True, "message": f"target {new_t:g}"
+                                           + (f", stop {new_s:g}" if new_s else ", no stop"),
+                    "position": serialize(pos)}
+
     # ── manual square-off, from the UI ──
     def square_off(self, db, user_id: int, broker, pos_id: int) -> dict:
         from core.models import OIAutoPosition
@@ -822,6 +987,13 @@ def serialize(p) -> dict:
         "entry_time": p.entry_time.strftime("%Y-%m-%d %H:%M") if p.entry_time else None,
         "held_days": held_days,
         "target_multiple": p.target_multiple, "target_price": p.target_price,
+        "stop_price": p.stop_price,
+        "to_stop_pct": (round((float(ref) - float(p.stop_price)) / float(ref) * 100, 1)
+                        if open_ and ref and p.stop_price else None),
+        "exit_rule": (CFG.describe_exits({"target": (p.exit_spec or {}).get("target"),
+                                          "stop": (p.exit_spec or {}).get("stop")})
+                      if p.exit_spec else (f"target {p.target_multiple:g}x premium, no stop"
+                                           if p.target_multiple else None)),
         "gtt_id": p.gtt_id, "gtt_status": p.gtt_status,
         "ltp": p.ltp, "ltp_at": p.ltp_at.strftime("%H:%M:%S") if p.ltp_at else None,
         "peak_price": p.peak_price,
@@ -864,6 +1036,10 @@ def dashboard(db, user_id: int, broker=None) -> dict:
                                     "detail": f"{r.state.lower().replace('_', ' ')} · "
                                               f"{r.tradingsymbol or ''}"}
     scores = {idx: latest_score(db, idx, now, cfg["score_max_age_min"]) for idx in CFG.INDICES}
+    thresholds = {idx: {"call": CFG.index_cfg(cfg, idx)["call_threshold"],
+                        "put": CFG.index_cfg(cfg, idx)["put_threshold"],
+                        "exits": CFG.describe_exits(CFG.index_cfg(cfg, idx))}
+                  for idx in CFG.INDICES}
     realised = sum(float(r.realised_pnl or 0) for r in today_rows if r.state == "CLOSED")
     unreal = sum(float((float(r.ltp) - float(r.entry_price)) * int(r.qty))
                  for r in open_rows if r.state == "OPEN" and r.ltp and r.entry_price and r.qty)
@@ -875,7 +1051,8 @@ def dashboard(db, user_id: int, broker=None) -> dict:
         "config": cfg,
         "gates": {**gates, "modes": CFG.modes(cfg), "live_possible": live_ok,
                   "live_blocked_by": None if live_ok else live_why},
-        "scores": scores, "sides": sides,
+        "scores": scores, "sides": sides, "thresholds": thresholds,
+        "indices": list(CFG.INDICES), "itm_points": {k: list(v) for k, v in CFG.ITM_POINTS.items()},
         "open": [serialize(r) for r in open_rows],
         "attention": [serialize(r) for r in open_rows if r.needs_attention],
         "today": {"realised": round(realised, 2), "unrealised": round(unreal, 2),
