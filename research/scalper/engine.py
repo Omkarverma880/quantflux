@@ -157,19 +157,26 @@ def _close_trade(db, t: ScalperTrade, exit_bar: dict, reason: str, icfg: dict,
 def _try_open(db, user_id: int, source: str, index: str, day: date,
               sig: SIG.EntrySignal, icfg: dict, snapshot: dict,
               run_id: Optional[str] = None) -> Optional[ScalperTrade]:
-    """Create a trade row. The DB's unique index prevents duplicates even under a race."""
+    """Create a trade row. The DB's unique index prevents duplicates even under a race.
+
+    ``mode`` is frozen on entry from the user's current paper/live intent. Live broker
+    orders are not wired in this version — a trade opened under ``mode=live`` still
+    executes as paper here; nothing is silently sent to the broker.
+    """
     entry_minute = sig.signal_minute + 1
+    mode = (icfg.get("mode") or "paper") if source == "paper" else "paper"
     t = ScalperTrade(
         user_id=user_id, source=source, run_id=run_id,
         index_key=index, direction=sig.direction, state="OPEN",
         signal_date=day, signal_minute=sig.signal_minute,
         signal_score=sig.signal_score, signal_spot=sig.signal_spot,
         entry_minute=entry_minute, entry_spot=sig.signal_spot,
-        entry_at=datetime.utcnow(), config_snapshot=snapshot,
+        entry_at=datetime.utcnow(),
+        config_snapshot={**snapshot, "mode": mode},
         events=[{"at": datetime.utcnow().isoformat(), "what": "signal",
                  "minute": sig.signal_minute, "score": sig.signal_score,
                  "spot": sig.signal_spot, "direction": sig.direction,
-                 "confirm_from": sig.confirm_from}],
+                 "confirm_from": sig.confirm_from, "mode": mode}],
     )
     db.add(t)
     try:
@@ -418,6 +425,11 @@ def today_snapshot(db, user_id: int) -> dict:
         "now": now.strftime("%H:%M:%S"),
         "trading_date": day.isoformat(),
         "config": cfg,
+        "running": bool(cfg.get("running")),
+        "modes": CFG.modes(cfg),
+        "live_note": ("Live broker orders are not wired in this version — an index set to "
+                      "live stays in paper execution here, by design. Nothing is sent to "
+                      "the broker from the Scalper."),
         "scores": scores,
         "signals": statuses,
         "open_positions": [_serialize_trade(t, scores) for t in opens],
@@ -455,6 +467,7 @@ def _serialize_trade(t: ScalperTrade, scores: Optional[dict] = None) -> dict:
         "run_id": t.run_id,
         "index": t.index_key,
         "direction": t.direction,
+        "mode": ((t.config_snapshot or {}).get("mode") or "paper"),
         "state": t.state,
         "signal_date": t.signal_date.isoformat() if t.signal_date else None,
         "signal_minute": t.signal_minute,

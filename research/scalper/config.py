@@ -30,6 +30,7 @@ CONFIG_NAME = "scalper"
 INDICES = ("NIFTY", "SENSEX", "BANKNIFTY")
 REVERSAL_MODES = ("exit_only", "exit_and_reverse")
 HOLD_UNITS = ("minutes", "hours", "days", "expiry")
+MODES = ("paper", "live")
 
 # Minute bounds for the IST session (09:15 open, 15:30 close).
 SESSION_OPEN = 9 * 60 + 15
@@ -55,6 +56,13 @@ def _index_defaults(index: str) -> dict:
     hold_val = 20 if index == "NIFTY" else 30
     return {
         "enabled": True,
+        # paper | live. STICKY: a new index starts as paper, becomes live only when the user
+        # switches that index, and stays live until the user switches it back. Nothing in
+        # the engine, backtest, migration or settings-save path ever changes a mode — same
+        # contract as the Auto Trade desk. Live is a persisted intent; live broker orders
+        # are not wired in this version, and signals continue to execute as paper when
+        # live is set, so nothing is ever silently sent to the broker.
+        "mode": "paper",
         "allow_long": True,
         "allow_short": True,
         "entry_score_long": entry_long,
@@ -126,6 +134,11 @@ def _clean_index(key: str, v: dict, current: dict) -> dict:
     entry = {}
     if "enabled" in v:
         entry["enabled"] = bool(v["enabled"])
+    if "mode" in v:
+        m = str(v["mode"]).lower()
+        if m not in MODES:
+            raise ValueError(f"{key} mode must be paper or live")
+        entry["mode"] = m
     for b in ("allow_long", "allow_short"):
         if b in v:
             entry[b] = bool(v[b])
@@ -231,6 +244,11 @@ def _merge(base: dict, upd: dict) -> dict:
 
 def index_cfg(cfg: dict, index: str) -> dict:
     return {**_index_defaults(index), **((cfg.get("indices") or {}).get(index) or {})}
+
+
+def modes(cfg: dict) -> dict:
+    """Current mode (paper | live) of every index — the shape the UI expects."""
+    return {k: (cfg.get("indices") or {}).get(k, {}).get("mode", "paper") for k in INDICES}
 
 
 def load(db, user_id: int) -> dict:

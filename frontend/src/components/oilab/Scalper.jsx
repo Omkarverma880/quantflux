@@ -127,6 +127,7 @@ export default function Scalper({ active = false }) {
   const [view, setView] = useState('desk');
   const [desk, setDesk] = useState(null);
   const [err, setErr] = useState('');
+  const [busy, setBusy] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -142,6 +143,36 @@ export default function Scalper({ active = false }) {
     const t = setInterval(() => { if (!document.hidden) load(); }, 10000);
     return () => clearInterval(t);
   }, [active, view, load]);
+
+  // Switch one index between paper and live. Live asks first, and the dialog is explicit
+  // that live broker orders are NOT wired in this version — the engine keeps executing
+  // in paper even when mode=live is saved, so nothing can be silently sent to a broker.
+  const switchMode = async (idx, mode) => {
+    if (mode === 'live') {
+      const ok = window.confirm(
+        `Switch ${idx} to LIVE?\n\n`
+        + 'LIVE is persisted as your intent for this index, BUT live broker orders are '
+        + 'not wired in this version. The Scalper engine still executes signals as paper '
+        + 'until a live order path is added — nothing will be sent to Zerodha from here.\n\n'
+        + 'OK to set the live preference anyway?',
+      );
+      if (!ok) return;
+    }
+    setBusy(true);
+    try {
+      const r = await api.scalperSaveConfig({ indices: { [idx]: { mode } } });
+      if (r?.status === 'error') setErr(r.message); else await load();
+    } catch (e) { setErr(String(e.message || e)); } finally { setBusy(false); }
+  };
+
+  // Global on/off for new entries. Open positions keep being managed either way.
+  const toggleRunning = async () => {
+    setBusy(true);
+    try {
+      const r = await api.scalperSaveConfig({ running: !desk?.running });
+      if (r?.status === 'error') setErr(r.message); else await load();
+    } catch (e) { setErr(String(e.message || e)); } finally { setBusy(false); }
+  };
 
   return (
     <div className="space-y-4">
@@ -171,33 +202,66 @@ export default function Scalper({ active = false }) {
           </button>
         ))}
         <div className="ml-auto flex items-center gap-2">
+          {desk && (
+            <>
+              {IDX.map((i) => {
+                const m = (desk.modes || {})[i] || 'paper';
+                return <Badge key={i} cls={m === 'live' ? 'bg-red-500/20 text-red-300' : 'bg-surface-3 text-gray-300'}>{i} {m === 'live' ? '● LIVE' : 'PAPER'}</Badge>;
+              })}
+              <button onClick={toggleRunning} disabled={busy}
+                className="btn-secondary !py-1.5 !px-3 text-[12px] flex items-center gap-1.5">
+                {desk.running
+                  ? <><Pause className="w-3.5 h-3.5" />Pause entries</>
+                  : <><Play className="w-3.5 h-3.5" />Resume entries</>}
+              </button>
+            </>
+          )}
           <button onClick={load} className="btn-secondary !py-1.5 !px-2" title="Refresh"><RefreshCw className="w-3.5 h-3.5" /></button>
         </div>
       </div>
 
       {err && <div className="text-[12px] text-red-400 flex items-start gap-1.5"><AlertTriangle className="w-3.5 h-3.5 mt-0.5" />{err}</div>}
 
-      {view === 'desk' && (desk ? <Desk d={desk} reload={load} /> : <Empty>Loading the Scalper desk…</Empty>)}
+      {view === 'desk' && (desk ? <Desk d={desk} reload={load} switchMode={switchMode} toggleRunning={toggleRunning} busy={busy} /> : <Empty>Loading the Scalper desk…</Empty>)}
       {view === 'ledger' && <LedgerView />}
       {view === 'analytics' && <AnalyticsView />}
       {view === 'backtest' && <BacktestView />}
       {view === 'rejected' && <RejectedView />}
-      {view === 'settings' && <SettingsView onSaved={load} />}
+      {view === 'settings' && <SettingsView onSaved={load} switchMode={switchMode} modes={desk?.modes || {}} />}
     </div>
   );
 }
 
 /* ── DESK ──────────────────────────────────────────────────────────── */
 
-function Desk({ d, reload }) {
+function Desk({ d, reload, switchMode, toggleRunning, busy }) {
   const cfg = d.config || {};
   const scores = d.scores || {};
   const signals = d.signals || {};
   const opens = d.open_positions || [];
   const today = d.today || {};
+  const liveIdx = IDX.filter((i) => (d.modes || {})[i] === 'live');
   return (
     <div className="space-y-4">
-      <Section title="Today" right={<span className="text-[11px] text-gray-500 mono">{d.now}</span>}>
+      {liveIdx.length > 0 && (
+        <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[12.5px] text-amber-200 flex items-start gap-2">
+          <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" />
+          <div>
+            <b>{liveIdx.join(' and ')} {liveIdx.length > 1 ? 'are' : 'is'} set to LIVE</b>,
+            but live broker orders are not wired in this version — signals continue to execute as paper here, by design.
+            {d.live_note ? ` ${d.live_note}` : ''}
+          </div>
+        </div>
+      )}
+      <Section title="Today"
+        right={(
+          <div className="flex items-center gap-2">
+            <Badge cls={d.running ? 'bg-emerald-500/15 text-emerald-300' : 'bg-surface-3 text-gray-300'}>
+              {d.running ? 'Entries ON' : 'Entries OFF'}
+            </Badge>
+            <span className="text-[11px] text-gray-500 mono">{d.now}</span>
+          </div>
+        )}>
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
           <Stat label="Entries today" value={fmtInt(today.entries)} />
           <Stat label="Closed today" value={fmtInt(today.closed)} />
@@ -208,7 +272,9 @@ function Desk({ d, reload }) {
 
       <div className="grid gap-3 lg:grid-cols-3">
         {IDX.map((idx) => (
-          <SignalCard key={idx} idx={idx} cfg={cfg} score={scores[idx]} signal={signals[idx]} />
+          <SignalCard key={idx} idx={idx} cfg={cfg} score={scores[idx]} signal={signals[idx]}
+            mode={(d.modes || {})[idx] || 'paper'}
+            onMode={(m) => switchMode?.(idx, m)} busy={busy} />
         ))}
       </div>
 
@@ -217,7 +283,7 @@ function Desk({ d, reload }) {
   );
 }
 
-function SignalCard({ idx, cfg, score, signal }) {
+function SignalCard({ idx, cfg, score, signal, mode, onMode, busy }) {
   const icfg = (cfg.indices || {})[idx] || {};
   const state = signal?.state || 'WAITING';
   const sc = score?.ok ? score.score : null;
@@ -227,6 +293,7 @@ function SignalCard({ idx, cfg, score, signal }) {
     : sc >= Number(callAt || 999) ? 'text-emerald-400'
     : sc <= Number(putAt || -999) ? 'text-red-400'
     : 'text-gray-100';
+  const live = mode === 'live';
   return (
     <div className={`card !p-3 border-l-4`} style={{ borderLeftColor: IDX_COLORS[idx] }}>
       <div className="flex items-center justify-between gap-2">
@@ -234,7 +301,10 @@ function SignalCard({ idx, cfg, score, signal }) {
           <div className="text-[13px] font-semibold text-gray-100">{idx}</div>
           {icfg.enabled === false && <Badge>off</Badge>}
         </div>
-        <Badge cls={STATE_CLS[state] || 'bg-surface-3 text-gray-300'}>{state}</Badge>
+        <div className="flex items-center gap-1.5">
+          <Badge cls={live ? 'bg-red-500/20 text-red-300' : 'bg-surface-3 text-gray-200'}>{live ? '● LIVE' : 'PAPER'}</Badge>
+          <Badge cls={STATE_CLS[state] || 'bg-surface-3 text-gray-300'}>{state}</Badge>
+        </div>
       </div>
       <div className="mt-2 grid grid-cols-3 gap-2">
         <Stat label="Score" value={isNum(sc) ? fmtNum(sc, 1) : '—'} valueClass={scoreCls}
@@ -245,6 +315,16 @@ function SignalCard({ idx, cfg, score, signal }) {
           sub={describeExits(icfg)} />
       </div>
       {signal?.detail && <div className="text-[11.5px] text-gray-500 mt-2">{signal.detail}</div>}
+      <div className="mt-2 pt-2 border-t border-surface-3/60 flex items-center justify-between gap-2">
+        <div className="text-[11px] text-gray-500">
+          {live ? 'Live preference saved (broker path not wired — runs as paper).'
+                : 'Paper mode — simulation only.'}
+        </div>
+        <button type="button" disabled={busy} onClick={() => onMode?.(live ? 'paper' : 'live')}
+          className={`!py-1 !px-2.5 text-[11.5px] ${live ? 'btn-secondary' : 'btn-primary'}`}>
+          {live ? 'Switch to paper' : 'Go live'}
+        </button>
+      </div>
     </div>
   );
 }
@@ -766,7 +846,7 @@ function RejectedTable({ rows }) {
 
 /* ── SETTINGS ───────────────────────────────────────────────────────── */
 
-function SettingsView({ onSaved }) {
+function SettingsView({ onSaved, switchMode, modes = {} }) {
   const [cfg, setCfg] = useState(null);
   const [form, setForm] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -836,6 +916,8 @@ function SettingsView({ onSaved }) {
       <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
         {IDX.map((k) => (
           <IndexSettingsCard key={k} idx={k} v={form.indices[k]}
+            mode={modes[k] || form.indices[k].mode || 'paper'}
+            onMode={(m) => switchMode?.(k, m)}
             setIdx={(patch) => setIdx(k, patch)}
             setIdxNested={(field, patch) => setIdxNested(k, field, patch)} />
         ))}
@@ -857,8 +939,15 @@ function SettingsView({ onSaved }) {
 }
 
 /** Compact per-index settings card — fits one of three side-by-side on xl screens,
- * two on md, one stacked on narrow screens. Groups settings so nothing is scrolled past. */
-function IndexSettingsCard({ idx, v, setIdx, setIdxNested }) {
+ * two on md, one stacked on narrow screens. Groups settings so nothing is scrolled past.
+ *
+ * ``mode`` is NOT part of the form state here — it is read from the saved config
+ * (``mode`` prop) and changed by immediate save through ``onMode(newMode)``, so the
+ * Settings "Save" button never carries mode and a stale form cannot silently flip an
+ * index back to paper. Default is paper for a new user; once Live is picked it is
+ * persisted until the user clicks Switch to paper. Same stickiness as Auto Trade. */
+function IndexSettingsCard({ idx, v, mode = 'paper', onMode, setIdx, setIdxNested }) {
+  const live = mode === 'live';
   const Row = ({ label, children, hint }) => (
     <div className="flex items-center justify-between gap-2 py-1.5 border-t border-surface-3/50">
       <div className="text-[11px] text-gray-400 flex-1 min-w-0">
@@ -879,10 +968,27 @@ function IndexSettingsCard({ idx, v, setIdx, setIdxNested }) {
       <div className="flex items-center justify-between mb-1.5">
         <div className="flex items-center gap-2">
           <div className="text-[13px] font-semibold text-gray-100">{idx}</div>
-          <Badge>paper</Badge>
+          <Badge cls={live ? 'bg-red-500/20 text-red-300' : 'bg-surface-3 text-gray-200'}>
+            {live ? '● LIVE' : 'PAPER'}
+          </Badge>
         </div>
         <Toggle on={v.enabled} onChange={(x) => setIdx({ enabled: x })} labels={['Trading', 'Off']} />
       </div>
+
+      <Group title="Mode">
+        <Row label="Execution" hint="Defaults to PAPER. Switching to Live saves immediately and stays until you change it back — the Settings Save button never touches mode.">
+          <div className="flex items-center gap-1">
+            <button type="button" onClick={() => !live ? null : onMode?.('paper')}
+              className={`px-2.5 py-1 rounded-md text-[11.5px] font-semibold border transition ${!live
+                ? 'border-brand-500/60 bg-brand-500/15 text-brand-300 cursor-default'
+                : 'border-surface-3 bg-surface-2 text-gray-400 hover:text-white'}`}>Paper</button>
+            <button type="button" onClick={() => live ? null : onMode?.('live')}
+              className={`px-2.5 py-1 rounded-md text-[11.5px] font-semibold border transition ${live
+                ? 'border-red-500/60 bg-red-500/15 text-red-300 cursor-default'
+                : 'border-surface-3 bg-surface-2 text-gray-400 hover:text-white'}`}>Live</button>
+          </div>
+        </Row>
+      </Group>
 
       <Group title="Direction">
         <Row label="Long">
@@ -1002,6 +1108,9 @@ function formOf(cfg) {
 }
 
 function payloadOf(i) {
+  // ``mode`` is deliberately omitted here — it is changed only through each index's
+  // Paper/Live button (immediate save), matching the AutoTrade pattern so that saving
+  // the Settings form can NEVER flip an index between paper and live by accident.
   return {
     enabled: !!i.enabled,
     allow_long: !!i.allow_long,
