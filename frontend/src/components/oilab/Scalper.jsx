@@ -816,138 +816,178 @@ function SettingsView({ onSaved }) {
   const setIdx = (k, patch) => setForm((cur) => ({ ...cur, indices: { ...cur.indices, [k]: { ...cur.indices[k], ...patch } } }));
   const setIdxNested = (k, field, patch) => setForm((cur) => ({ ...cur, indices: { ...cur.indices, [k]: { ...cur.indices[k], [field]: { ...(cur.indices[k][field] || {}), ...patch } } } }));
 
-  const rows = [
-    { key: 'enabled', label: 'Trade this index', render: (k, v) => <Toggle on={v.enabled} onChange={(x) => setIdx(k, { enabled: x })} labels={['Trading', 'Off']} /> },
-    { key: 'directions', label: 'Allow', render: (k, v) => (
-      <div className="flex gap-1.5">
-        <Toggle on={v.allow_long} onChange={(x) => setIdx(k, { allow_long: x })} labels={['Long', 'Long off']} />
-        <Toggle on={v.allow_short} onChange={(x) => setIdx(k, { allow_short: x })} labels={['Short', 'Short off']} />
-      </div>
-    )},
-    { key: 'entry_long', label: 'Enter LONG at score ≥', render: (k, v) => (
-      <NumField value={v.entry_score_long} min={1} max={100} step={1} onChange={(x) => setIdx(k, { entry_score_long: x })} />
-    )},
-    { key: 'entry_short', label: 'Enter SHORT at score ≤', render: (k, v) => (
-      <NumField value={v.entry_score_short} min={-100} max={-1} step={1} onChange={(x) => setIdx(k, { entry_score_short: x })} />
-    )},
-    { key: 'confirm', label: 'Confirmation candles', hint: 'closed one-minute candles', render: (k, v) => (
-      <NumField value={v.confirm_candles} min={1} max={5} step={1} onChange={(x) => setIdx(k, { confirm_candles: x })} />
-    )},
-    { key: 'exit_long', label: 'Exit LONG when score ≤', render: (k, v) => (
-      <NumField value={v.exit_score_long} min={-100} max={100} step={1} onChange={(x) => setIdx(k, { exit_score_long: x })} />
-    )},
-    { key: 'exit_short', label: 'Exit SHORT when score ≥', render: (k, v) => (
-      <NumField value={v.exit_score_short} min={-100} max={100} step={1} onChange={(x) => setIdx(k, { exit_score_short: x })} />
-    )},
-    { key: 'sl', label: 'Stop loss (index points)', render: (k, v) => (
-      <div className="flex items-center gap-1.5">
-        <Toggle on={!!v.stop_loss?.enabled} onChange={(x) => setIdxNested(k, 'stop_loss', { enabled: x })} />
-        <NumField value={v.stop_loss?.points} min={0} max={10000} step={5} width="w-20"
-          disabled={!v.stop_loss?.enabled} onChange={(x) => setIdxNested(k, 'stop_loss', { points: x })} />
-      </div>
-    )},
-    { key: 'tgt', label: 'Target (index points)', render: (k, v) => (
-      <div className="flex items-center gap-1.5">
-        <Toggle on={!!v.target?.enabled} onChange={(x) => setIdxNested(k, 'target', { enabled: x })} />
-        <NumField value={v.target?.points} min={0} max={10000} step={5} width="w-20"
-          disabled={!v.target?.enabled} onChange={(x) => setIdxNested(k, 'target', { points: x })} />
-      </div>
-    )},
-    { key: 'hold', label: 'Max holding time', render: (k, v) => (
-      <div className="flex items-center gap-1.5">
-        <select className={SEL} value={v.max_hold?.unit || 'minutes'}
-          onChange={(e) => setIdxNested(k, 'max_hold', { unit: e.target.value, value: e.target.value === 'expiry' ? 0 : (v.max_hold?.value || 20) })}>
-          {HOLD_UNITS.map(([u, l]) => <option key={u} value={u}>{l}</option>)}
-        </select>
-        {v.max_hold?.unit !== 'expiry' && (
-          <NumField value={v.max_hold?.value} min={1} max={375} step={1} width="w-16"
-            onChange={(x) => setIdxNested(k, 'max_hold', { value: x })} />
-        )}
-      </div>
-    )},
-    { key: 'max_per_day', label: 'Max trades / day', render: (k, v) => (
-      <NumField value={v.max_trades_per_day} min={1} max={20} step={1} onChange={(x) => setIdx(k, { max_trades_per_day: x })} />
-    )},
-    { key: 'max_open', label: 'Max open positions', render: (k, v) => (
-      <NumField value={v.max_open_positions} min={1} max={5} step={1} onChange={(x) => setIdx(k, { max_open_positions: x })} />
-    )},
-    { key: 'cost', label: 'Brokerage / costs (pts)', render: (k, v) => (
-      <NumField value={v.cost_points} min={0} max={1000} step={0.25} width="w-20" onChange={(x) => setIdx(k, { cost_points: x })} />
-    )},
-    { key: 'slip', label: 'Slippage (pts)', render: (k, v) => (
-      <NumField value={v.slippage_points} min={0} max={1000} step={0.25} width="w-20" onChange={(x) => setIdx(k, { slippage_points: x })} />
-    )},
-    { key: 'entry_from', label: 'Entry window starts', render: (k, v) => (
-      <input type="time" className={SEL} value={toHHMM(v.entry_from)} onChange={(e) => setIdx(k, { entry_from: fromHHMM(e.target.value) })} />
-    )},
-    { key: 'entry_cutoff', label: 'No new entries after', render: (k, v) => (
-      <input type="time" className={SEL} value={toHHMM(v.entry_cutoff)} onChange={(e) => setIdx(k, { entry_cutoff: fromHHMM(e.target.value) })} />
-    )},
-    { key: 'squareoff', label: 'Mandatory square-off', render: (k, v) => (
-      <input type="time" className={SEL} value={toHHMM(v.squareoff)} onChange={(e) => setIdx(k, { squareoff: fromHHMM(e.target.value) })} />
-    )},
-    { key: 'reversal', label: 'Reversal mode', render: (k, v) => (
-      <select className={SEL} value={v.reversal_mode} onChange={(e) => setIdx(k, { reversal_mode: e.target.value })}>
-        {REVERSAL_MODES.map(([val, lbl]) => <option key={val} value={val}>{lbl}</option>)}
-      </select>
-    )},
-  ];
-
   return (
     <div className="space-y-3">
-      <Section title="Per-index settings"
-        tip="Each index is independent. Change NIFTY without touching BANKNIFTY or SENSEX — the way the user asked for it.">
-        <div className="overflow-x-auto">
-          <table className="w-full text-[12px]">
-            <thead>
-              <tr className="border-b border-surface-3">
-                <th className="px-2 py-1.5 text-left text-[10px] uppercase tracking-wider text-gray-500 w-56">Setting</th>
-                {IDX.map((k) => (
-                  <th key={k} className="px-2 py-1.5 text-left">
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-[12.5px] font-semibold text-gray-100">{k}</span>
-                      <Badge>paper</Badge>
-                    </div>
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((r) => (
-                <tr key={r.key} className="border-b border-surface-3/50 align-middle">
-                  <td className="px-2 py-2 text-[11.5px] text-gray-400">
-                    {r.label}
-                    {r.hint && <div className="text-[10px] text-gray-600">{r.hint}</div>}
-                  </td>
-                  {IDX.map((k) => <td key={k} className="px-2 py-2">{r.render(k, form.indices[k])}</td>)}
-                </tr>
-              ))}
-            </tbody>
-          </table>
+      <div className="flex items-center justify-between flex-wrap gap-2">
+        <div className="text-[11.5px] text-gray-500">
+          Each index is independent — change NIFTY without touching BANKNIFTY or SENSEX. All three fit on one screen so nothing is scrolled past.
         </div>
-      </Section>
+        <div className="flex items-center gap-2">
+          <button onClick={save} disabled={busy} className="btn-primary !py-1.5 !px-3 text-[12.5px]">Save</button>
+          <button onClick={reset} disabled={busy} className="btn-secondary !py-1.5 !px-3 text-[12.5px]">Reset</button>
+          <button onClick={clearPaper} disabled={busy} className="btn-secondary !py-1.5 !px-3 text-[12.5px] flex items-center gap-1.5">
+            <Trash2 className="w-3.5 h-3.5" />Clear
+          </button>
+          {note && <span className="text-[12px] text-emerald-300">{note}</span>}
+          {err && <span className="text-[12px] text-red-400">{err}</span>}
+        </div>
+      </div>
+
+      <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+        {IDX.map((k) => (
+          <IndexSettingsCard key={k} idx={k} v={form.indices[k]}
+            setIdx={(patch) => setIdx(k, patch)}
+            setIdxNested={(field, patch) => setIdxNested(k, field, patch)} />
+        ))}
+      </div>
 
       <Section title="Shared">
         <div className="flex flex-wrap items-end gap-3">
-          <label className="block"><div className="text-[10px] uppercase tracking-wider text-gray-500 mb-0.5">Score max age (minutes)</div>
-            <NumField value={form.score_max_age_min} min={1} max={30} step={1} width="w-16"
+          <label className="block"><div className="text-[10px] uppercase tracking-wider text-gray-500 mb-0.5">Score max age (min)</div>
+            <NumField value={form.score_max_age_min} min={1} max={30} step={1} width="w-14"
               onChange={(x) => setForm({ ...form, score_max_age_min: x })} />
           </label>
-          <div className="text-[11px] text-gray-500">
+          <div className="text-[11px] text-gray-500 flex-1 min-w-[200px]">
             The tape writes once per minute; this is the staleness tolerance. Older than this and the Scalper holds off new entries on that index.
           </div>
         </div>
       </Section>
+    </div>
+  );
+}
 
-      <div className="flex items-center gap-2">
-        <button onClick={save} disabled={busy} className="btn-primary !py-1.5 !px-3 text-[12.5px]">Save</button>
-        <button onClick={reset} disabled={busy} className="btn-secondary !py-1.5 !px-3 text-[12.5px]">Reset to defaults</button>
-        <button onClick={clearPaper} disabled={busy} className="btn-secondary !py-1.5 !px-3 text-[12.5px] flex items-center gap-1.5">
-          <Trash2 className="w-3.5 h-3.5" />Clear paper history
-        </button>
-        {note && <span className="text-[12px] text-emerald-300">{note}</span>}
-        {err && <span className="text-[12px] text-red-400">{err}</span>}
+/** Compact per-index settings card — fits one of three side-by-side on xl screens,
+ * two on md, one stacked on narrow screens. Groups settings so nothing is scrolled past. */
+function IndexSettingsCard({ idx, v, setIdx, setIdxNested }) {
+  const Row = ({ label, children, hint }) => (
+    <div className="flex items-center justify-between gap-2 py-1.5 border-t border-surface-3/50">
+      <div className="text-[11px] text-gray-400 flex-1 min-w-0">
+        <div className="truncate">{label}</div>
+        {hint && <div className="text-[10px] text-gray-600">{hint}</div>}
       </div>
+      <div className="shrink-0">{children}</div>
+    </div>
+  );
+  const Group = ({ title, children }) => (
+    <div className="pt-2">
+      <div className="text-[10px] uppercase tracking-wider text-brand-300/80 font-semibold">{title}</div>
+      {children}
+    </div>
+  );
+  return (
+    <div className="card !p-3 border-l-4" style={{ borderLeftColor: IDX_COLORS[idx] }}>
+      <div className="flex items-center justify-between mb-1.5">
+        <div className="flex items-center gap-2">
+          <div className="text-[13px] font-semibold text-gray-100">{idx}</div>
+          <Badge>paper</Badge>
+        </div>
+        <Toggle on={v.enabled} onChange={(x) => setIdx({ enabled: x })} labels={['Trading', 'Off']} />
+      </div>
+
+      <Group title="Direction">
+        <Row label="Long">
+          <Toggle on={v.allow_long} onChange={(x) => setIdx({ allow_long: x })} labels={['On', 'Off']} />
+        </Row>
+        <Row label="Short">
+          <Toggle on={v.allow_short} onChange={(x) => setIdx({ allow_short: x })} labels={['On', 'Off']} />
+        </Row>
+      </Group>
+
+      <Group title="Entry">
+        <Row label="LONG at score ≥">
+          <NumField value={v.entry_score_long} min={1} max={100} step={1} width="w-12"
+            onChange={(x) => setIdx({ entry_score_long: x })} />
+        </Row>
+        <Row label="SHORT at score ≤">
+          <NumField value={v.entry_score_short} min={-100} max={-1} step={1} width="w-12"
+            onChange={(x) => setIdx({ entry_score_short: x })} />
+        </Row>
+        <Row label="Confirmation candles" hint="closed one-minute candles">
+          <NumField value={v.confirm_candles} min={1} max={5} step={1} width="w-10"
+            onChange={(x) => setIdx({ confirm_candles: x })} />
+        </Row>
+      </Group>
+
+      <Group title="Exit">
+        <Row label="Exit LONG when score ≤">
+          <NumField value={v.exit_score_long} min={-100} max={100} step={1} width="w-12"
+            onChange={(x) => setIdx({ exit_score_long: x })} />
+        </Row>
+        <Row label="Exit SHORT when score ≥">
+          <NumField value={v.exit_score_short} min={-100} max={100} step={1} width="w-12"
+            onChange={(x) => setIdx({ exit_score_short: x })} />
+        </Row>
+        <Row label="Stop loss (pts)">
+          <div className="flex items-center gap-1">
+            <Toggle on={!!v.stop_loss?.enabled} onChange={(x) => setIdxNested('stop_loss', { enabled: x })} />
+            <NumField value={v.stop_loss?.points} min={0} max={10000} step={5} width="w-14"
+              disabled={!v.stop_loss?.enabled} onChange={(x) => setIdxNested('stop_loss', { points: x })} />
+          </div>
+        </Row>
+        <Row label="Target (pts)">
+          <div className="flex items-center gap-1">
+            <Toggle on={!!v.target?.enabled} onChange={(x) => setIdxNested('target', { enabled: x })} />
+            <NumField value={v.target?.points} min={0} max={10000} step={5} width="w-14"
+              disabled={!v.target?.enabled} onChange={(x) => setIdxNested('target', { points: x })} />
+          </div>
+        </Row>
+        <Row label="Max hold">
+          <div className="flex items-center gap-1">
+            <select className={`${SEL} !px-1 w-[82px]`} value={v.max_hold?.unit || 'minutes'}
+              onChange={(e) => setIdxNested('max_hold', { unit: e.target.value, value: e.target.value === 'expiry' ? 0 : (v.max_hold?.value || 20) })}>
+              {HOLD_UNITS.map(([u, l]) => <option key={u} value={u}>{l}</option>)}
+            </select>
+            {v.max_hold?.unit !== 'expiry' && (
+              <NumField value={v.max_hold?.value} min={1} max={375} step={1} width="w-12"
+                onChange={(x) => setIdxNested('max_hold', { value: x })} />
+            )}
+          </div>
+        </Row>
+      </Group>
+
+      <Group title="Limits & costs">
+        <Row label="Max trades / day">
+          <NumField value={v.max_trades_per_day} min={1} max={20} step={1} width="w-10"
+            onChange={(x) => setIdx({ max_trades_per_day: x })} />
+        </Row>
+        <Row label="Max open positions">
+          <NumField value={v.max_open_positions} min={1} max={5} step={1} width="w-10"
+            onChange={(x) => setIdx({ max_open_positions: x })} />
+        </Row>
+        <Row label="Brokerage / costs (pts)">
+          <NumField value={v.cost_points} min={0} max={1000} step={0.25} width="w-14"
+            onChange={(x) => setIdx({ cost_points: x })} />
+        </Row>
+        <Row label="Slippage (pts)">
+          <NumField value={v.slippage_points} min={0} max={1000} step={0.25} width="w-14"
+            onChange={(x) => setIdx({ slippage_points: x })} />
+        </Row>
+      </Group>
+
+      <Group title="Timing">
+        <Row label="Entry starts">
+          <input type="time" className={`${SEL} w-24`} value={toHHMM(v.entry_from)}
+            onChange={(e) => setIdx({ entry_from: fromHHMM(e.target.value) })} />
+        </Row>
+        <Row label="No new entries after">
+          <input type="time" className={`${SEL} w-24`} value={toHHMM(v.entry_cutoff)}
+            onChange={(e) => setIdx({ entry_cutoff: fromHHMM(e.target.value) })} />
+        </Row>
+        <Row label="Mandatory square-off">
+          <input type="time" className={`${SEL} w-24`} value={toHHMM(v.squareoff)}
+            onChange={(e) => setIdx({ squareoff: fromHHMM(e.target.value) })} />
+        </Row>
+      </Group>
+
+      <Group title="Reversal">
+        <Row label="On score-exit">
+          <select className={`${SEL} !px-1 w-[112px]`} value={v.reversal_mode}
+            onChange={(e) => setIdx({ reversal_mode: e.target.value })}>
+            <option value="exit_only">Exit only</option>
+            <option value="exit_and_reverse">Exit &amp; reverse</option>
+          </select>
+        </Row>
+      </Group>
     </div>
   );
 }
