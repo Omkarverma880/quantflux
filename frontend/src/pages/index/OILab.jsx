@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ScanSearch, LineChart as LineIcon, Crosshair, Database, BookOpen, RefreshCw, Pause, Play, WifiOff, Wallet, ChevronDown, Activity, Bot } from 'lucide-react';
+import { ScanSearch, LineChart as LineIcon, Crosshair, Database, BookOpen, RefreshCw, Pause, Play, WifiOff, Wallet, ChevronDown, Activity, Bot, Zap } from 'lucide-react';
 import { api } from '../../api';
 import { fmtNum, fmtInt, fmtSignedPct, tone, isNum, Empty } from '../../components/oilab/ui';
 import { Verdict, KpiStrip, BattleMap, Zones, StrikeTable } from '../../components/oilab/XRay';
@@ -11,6 +11,7 @@ import BiasTape from '../../components/oilab/BiasTape';
 import AutoTrade from '../../components/oilab/AutoTrade';
 import SignalDesk from '../../components/oilab/SignalDesk';
 import PaperPanel from '../../components/oilab/PaperPanel';
+import Scalper from '../../components/oilab/Scalper';
 import Guide from '../../components/oilab/Guide';
 
 /**
@@ -27,6 +28,7 @@ const TABS = [
   ['history', 'History & Expiry', Database],
   ['biastape', 'Bias Tape', Activity],
   ['autotrade', 'Auto Trade', Bot],
+  ['scalper', 'Scalper', Zap],
   ['guide', 'How to read', BookOpen],
 ];
 const REFRESH_MS = 20000;
@@ -224,6 +226,7 @@ export default function OILab() {
       {tab === 'history' && <HistoryPanel underlying={index} />}
       {tab === 'biastape' && <BiasTape index={index} active={tab === 'biastape'} />}
       {tab === 'autotrade' && <AutoTrade active={tab === 'autotrade'} />}
+      {tab === 'scalper' && <Scalper active={tab === 'scalper'} />}
       {tab === 'paper' && <PaperPanel active={tab === 'paper'} />}
       {tab === 'guide' && <Guide />}
 

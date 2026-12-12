@@ -644,6 +644,26 @@ export const api = {
     + `${day ? `&day=${encodeURIComponent(day)}` : ''}&timeframe=${Number(timeframe) || 1}`),
   oiBiasRecord: (index) => request(`/index-strategy/oi-lab/bias-tape/record?index=${encodeURIComponent(index || 'NIFTY')}`, { method: 'POST' }),
 
+  // ── Scalper (OI Lab → Scalper): score-based intraday paper/backtest engine.
+  // Fully isolated — reads the OI Lab bias tape, writes to its own scalper_trade table.
+  scalperDesk: () => request('/index-strategy/oi-lab/scalper/desk'),
+  scalperConfig: () => request('/index-strategy/oi-lab/scalper/config'),
+  scalperSaveConfig: (updates) => request('/index-strategy/oi-lab/scalper/config', { method: 'POST', body: JSON.stringify({ updates: updates || {} }) }),
+  scalperResetConfig: () => request('/index-strategy/oi-lab/scalper/config/reset', { method: 'POST' }),
+  scalperLedger: (p = {}) => request(`/index-strategy/oi-lab/scalper/ledger?${new URLSearchParams(p || {})}`),
+  scalperAnalytics: (p = {}) => request(`/index-strategy/oi-lab/scalper/analytics?${new URLSearchParams(p || {})}`),
+  scalperRejected: (p = {}) => request(`/index-strategy/oi-lab/scalper/rejected?${new URLSearchParams(p || {})}`),
+  scalperClear: (body) => request('/index-strategy/oi-lab/scalper/clear', { method: 'POST', body: JSON.stringify(body || {}) }),
+  scalperBacktest: (body) => request('/index-strategy/oi-lab/scalper/backtest', { method: 'POST', body: JSON.stringify(body || {}) }),
+  scalperBacktestJob: (id) => request(`/index-strategy/oi-lab/scalper/backtest/${id}`),
+  scalperLedgerDownload: async (kind, p = {}) => {
+    // kind: 'csv' | 'txt'. Fetched with the JWT so a downloadable Blob is returned.
+    const res = await fetch(`${BASE}/index-strategy/oi-lab/scalper/ledger.${kind}?${new URLSearchParams(p || {})}`,
+      { headers: { ...getAuthHeaders() } });
+    if (!res.ok) throw new Error(`Download failed (${res.status})`);
+    return res.blob();
+  },
+
   emaMeta: () => request('/index-strategy/ema-breakout/meta'),
   emaDesk: () => request('/index-strategy/ema-breakout/desk'),
   emaConfig: (body) => request('/index-strategy/ema-breakout/config', { method: 'POST', body: JSON.stringify(body || {}) }),

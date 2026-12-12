@@ -1,0 +1,109 @@
+"""
+Scalper's own trade ledger. One row per simulated trade (paper or backtest), per user.
+
+Stored in its OWN table, isolated from every other engine: no existing model is edited,
+no existing column is reused. ``Base.metadata.create_all`` creates this table on next
+server start; nothing else is touched.
+
+Duplicate protection: ``(user_id, source, index_key, direction, signal_date, signal_minute)``
+is unique. That is how the engine keeps a single continuous signal from opening two trades.
+
+Audit fields mirror the exact column order the user asked for:
+    Date | Sig | Entry | Exit | Dir | Sc | EntSpot | IdxPnL | MaxFav | MaxAdv | Result
+and the engine writes them verbatim into the export.
+"""
+from __future__ import annotations
+
+from datetime import datetime
+
+from sqlalchemy import (
+    Column, DateTime, Date, Float, Integer, String, Text, Index, UniqueConstraint,
+    Boolean,
+)
+
+from core.database import Base
+
+try:
+    from sqlalchemy.dialects.postgresql import JSONB
+except Exception:  # pragma: no cover
+    from sqlalchemy import JSON as JSONB  # type: ignore
+
+
+class ScalperTrade(Base):
+    """One simulated scalper trade — paper or backtest — on a single index.
+
+    The engine writes PENDING_EXIT on entry; an exit minute (score reversal, SL, TGT, max
+    hold or EOD square-off) flips it to CLOSED with the exit fields filled. A page refresh
+    or server restart re-reads this row and carries on; nothing lives only in memory.
+    """
+    __tablename__ = "scalper_trade"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, nullable=False)
+    source = Column(String(10), nullable=False, default="paper")     # paper | backtest
+    run_id = Column(String(24))                                      # backtest batch id
+    index_key = Column(String(16), nullable=False)                   # NIFTY | SENSEX | BANKNIFTY
+    direction = Column(String(2), nullable=False)                    # CE (long) | PE (short)
+    state = Column(String(16), nullable=False, default="OPEN")       # OPEN | CLOSED
+
+    signal_date = Column(Date, nullable=False)
+    signal_minute = Column(Integer, nullable=False)                  # minute of the SECOND confirmation candle
+    signal_score = Column(Float)                                     # score at confirmation
+    signal_spot = Column(Float)                                      # index price at confirmation
+
+    entry_minute = Column(Integer)                                   # minute of the executed entry (signal + 1)
+    entry_spot = Column(Float)                                       # index price at entry — labelled as INDEX price in UI
+    entry_at = Column(DateTime)
+
+    exit_minute = Column(Integer)
+    exit_spot = Column(Float)
+    exit_score = Column(Float)
+    exit_at = Column(DateTime)
+    exit_reason = Column(String(20))                                 # SCORE | STOP | TARGET | MAX_HOLD | EOD | SIGNAL_REVERSE
+
+    gross_points = Column(Float)                                     # exit_spot - entry_spot (sign-adjusted)
+    costs_points = Column(Float)                                     # brokerage + slippage, in index points
+    net_points = Column(Float)
+    max_fav = Column(Float)                                          # peak favourable excursion in points
+    max_adv = Column(Float)                                          # peak adverse excursion in points (positive magnitude)
+    result = Column(String(10))                                      # WIN | LOSS | BREAKEVEN
+    ambiguous = Column(Boolean, default=False)                       # stop and target both hit in same candle
+
+    config_snapshot = Column(JSONB, default=dict)                    # frozen at entry: thresholds, SL, TGT, hold, costs
+    events = Column(JSONB, default=list)                             # audit trail of minute-by-minute decisions
+
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    __table_args__ = (
+        UniqueConstraint("user_id", "source", "index_key", "direction", "signal_date",
+                         "signal_minute", name="uq_scalper_trade_signal"),
+        Index("idx_scalper_user_day", "user_id", "signal_date"),
+        Index("idx_scalper_run", "run_id"),
+    )
+
+
+class ScalperSkippedSignal(Base):
+    """Signals the engine saw but rejected, with reason.
+
+    Separate from the ledger so the main table stays clean for export. The UI shows these
+    under a "Rejected signals" audit tab so nothing is silently hidden.
+    """
+    __tablename__ = "scalper_skipped"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, nullable=False)
+    source = Column(String(10), nullable=False, default="paper")
+    run_id = Column(String(24))
+    index_key = Column(String(16), nullable=False)
+    direction = Column(String(2))
+    signal_date = Column(Date, nullable=False)
+    signal_minute = Column(Integer, nullable=False)
+    signal_score = Column(Float)
+    reason = Column(String(40))                                      # CAP_HIT | DUPLICATE | OPEN_POSITION | DIR_DISABLED | STALE | OUTSIDE_WINDOW
+    detail = Column(Text)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    __table_args__ = (
+        Index("idx_scalper_skip_user_day", "user_id", "signal_date"),
+    )

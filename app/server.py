@@ -58,6 +58,7 @@ from app.routes.flux_lab_routes import router as flux_lab_router
 from app.routes.oi_lab_routes import router as oi_lab_router
 from app.routes.oi_bias_routes import router as oi_bias_router
 from app.routes.oi_autotrade_routes import router as oi_autotrade_router
+from app.routes.scalper_routes import router as scalper_router
 from app.routes.data_ingestion_routes import router as data_ingestion_router
 from app.routes.portfolio_routes import router as portfolio_router
 from app.routes.manual_trading_routes import router as manual_trading_router
@@ -354,6 +355,16 @@ def _run_strategies_for_user(uid: int):
             except Exception as exc:
                 print(f"[BG] OI auto-trade error user {uid}: {exc}", flush=True)
 
+        # Scalper (OI Lab → Scalper): score-based intraday paper engine. Reads the OI Lab
+        # bias tape (does not compute a score) and writes to its own table. Paper only —
+        # no broker path exists. Isolated from every other engine and the OI Lab itself.
+        if authenticated:
+            try:
+                from research.scalper.engine import ENGINE as _scalper
+                _scalper.check(db, uid, broker)
+            except Exception as exc:
+                print(f"[BG] Scalper error user {uid}: {exc}", flush=True)
+
         # Flux Strategy Test Lab: live paper trading with the same engine the backtest uses.
         # Rate-limited inside (20s) and PAPER only — this module has no order path at all.
         if authenticated:
@@ -618,6 +629,7 @@ app.include_router(options_lab_router, prefix="/api/index-strategy/options-lab",
 app.include_router(oi_lab_router, prefix="/api/index-strategy/oi-lab", tags=["Index-OILab"])
 app.include_router(oi_bias_router, prefix="/api/index-strategy/oi-lab/bias-tape", tags=["Index-OIBiasTape"])
 app.include_router(oi_autotrade_router, prefix="/api/index-strategy/oi-lab/autotrade", tags=["Index-OIAutoTrade"])
+app.include_router(scalper_router, prefix="/api/index-strategy/oi-lab/scalper", tags=["Index-OIScalper"])
 app.include_router(flux_lab_router, prefix="/api/index-strategy/flux-lab", tags=["Index-FluxLab"])
 app.include_router(cas_game_router, prefix="/api/index-strategy/cas-game", tags=["Index-CASGame"])
 app.include_router(range_lab_router, prefix="/api/index-strategy/range-lab", tags=["Index-RangeLab"])

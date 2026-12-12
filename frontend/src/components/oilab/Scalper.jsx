@@ -1,0 +1,986 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ResponsiveContainer, LineChart, Line, XAxis, YAxis, Tooltip, CartesianGrid,
+  BarChart, Bar, PieChart, Pie, Cell, Legend, ReferenceLine, AreaChart, Area,
+} from 'recharts';
+import {
+  Activity, AlertTriangle, BarChart3, Clock, Download, FileText, FlaskConical,
+  History as HistoryIcon, Info, Minus, Pause, Play, Plus, Radio, RefreshCw,
+  Settings as SettingsIcon, Trash2, XCircle, Zap,
+} from 'lucide-react';
+import { api } from '../../api';
+import { fmtNum, fmtInt, isNum, tone, Section, Stat, Empty, Tip } from './ui';
+
+/**
+ * Scalper — intraday score-based paper engine inside the OI Lab.
+ *
+ * Reads the OI Lab bias tape (which already generates scores) — does NOT compute a
+ * score here, does NOT touch the OI Lab's own logic. Everything it writes goes into
+ * the ``scalper_trade`` table; nothing else is affected.
+ *
+ * Views:
+ *   Desk       — live signal + today's open positions + per-index status
+ *   Settings   — three-column per-index table (NIFTY / BANKNIFTY / SENSEX)
+ *   Ledger     — exact-order trade audit, CSV/TXT export
+ *   Analytics  — summary cards, equity, drawdown, daily P&L, win/loss mix
+ *   Backtest   — chronological replay over recorded tape
+ *   Rejected   — audit of skipped signals, with reasons
+ *
+ * Paper only. There is no broker path in this module by design.
+ */
+
+const IDX = ['NIFTY', 'BANKNIFTY', 'SENSEX'];
+const IDX_COLORS = { NIFTY: '#3987e5', BANKNIFTY: '#d95926', SENSEX: '#9b59b6' };
+const REVERSAL_MODES = [
+  ['exit_only', 'Exit only — wait for a fresh signal'],
+  ['exit_and_reverse', 'Exit and reverse — re-enter the other side only on a fresh, confirmed opposite signal'],
+];
+const HOLD_UNITS = [
+  ['minutes', 'Minutes'],
+  ['hours', 'Hours'],
+  ['days', 'Days'],
+  ['expiry', 'Until expiry'],
+];
+
+const STATE_CLS = {
+  WAITING: 'bg-surface-3 text-gray-400',
+  'BULLISH SETUP': 'bg-emerald-500/15 text-emerald-300',
+  'BEARISH SETUP': 'bg-red-500/15 text-red-300',
+  'LONG ACTIVE': 'bg-sky-500/15 text-sky-300',
+  'SHORT ACTIVE': 'bg-amber-500/15 text-amber-300',
+  'EXIT SIGNAL': 'bg-orange-500/20 text-orange-300',
+};
+
+const toHHMM = (m) => {
+  if (!isNum(m)) return '—';
+  const n = Math.round(Number(m));
+  return `${String(Math.floor(n / 60)).padStart(2, '0')}:${String(n % 60).padStart(2, '0')}`;
+};
+const fromHHMM = (s) => {
+  const [h, m] = String(s || '').split(':').map(Number);
+  return (h || 0) * 60 + (m || 0);
+};
+const today = () => new Date().toISOString().slice(0, 10);
+const daysAgo = (n) => new Date(Date.now() - n * 864e5).toISOString().slice(0, 10);
+const realNum = (v) => v !== '' && v !== null && v !== undefined && Number.isFinite(Number(v));
+
+function Badge({ children, cls = 'bg-surface-3 text-gray-300' }) {
+  return <span className={`px-1.5 py-px rounded text-[10.5px] font-semibold whitespace-nowrap ${cls}`}>{children}</span>;
+}
+
+function SideBadge({ side }) {
+  return <Badge cls={side === 'CE' ? 'bg-emerald-500/15 text-emerald-400' : 'bg-red-500/15 text-red-400'}>{side === 'CE' ? 'LONG' : 'SHORT'}</Badge>;
+}
+
+function NumField({ value, onChange, step = 1, min, max, disabled = false, width = 'w-16' }) {
+  const dec = (String(step).split('.')[1] || '').length;
+  const clamp = (x) => {
+    let v = x;
+    if (isNum(min)) v = Math.max(min, v);
+    if (isNum(max)) v = Math.min(max, v);
+    return Number(Number(v).toFixed(dec));
+  };
+  const bump = (dir) => {
+    if (disabled) return;
+    const base = realNum(value) ? Number(value) : (isNum(min) ? min : 0);
+    onChange(clamp(base + dir * step));
+  };
+  const bad = !disabled && (!realNum(value)
+    || (isNum(min) && Number(value) < min) || (isNum(max) && Number(value) > max));
+  const btn = 'px-1.5 flex items-center text-gray-400 hover:text-white hover:bg-surface-3 disabled:opacity-40';
+  return (
+    <div className={`inline-flex items-stretch rounded-md border bg-surface-2 overflow-hidden ${bad
+      ? 'border-red-500/70' : 'border-surface-3'} ${disabled ? 'opacity-50' : ''}`}>
+      <button type="button" tabIndex={-1} disabled={disabled} onClick={() => bump(-1)} className={btn}>
+        <Minus className="w-3 h-3" />
+      </button>
+      <input type="text" inputMode="decimal" disabled={disabled} value={value ?? ''}
+        onChange={(e) => onChange(e.target.value.replace(/[^0-9.-]/g, ''))}
+        onKeyDown={(e) => {
+          if (e.key === 'ArrowUp') { e.preventDefault(); bump(1); }
+          if (e.key === 'ArrowDown') { e.preventDefault(); bump(-1); }
+        }}
+        className={`bg-transparent text-center mono text-[12px] py-1 outline-none ${width}`} />
+      <button type="button" tabIndex={-1} disabled={disabled} onClick={() => bump(1)} className={btn}>
+        <Plus className="w-3 h-3" />
+      </button>
+    </div>
+  );
+}
+
+function Toggle({ on, onChange, disabled = false, labels = ['On', 'Off'] }) {
+  return (
+    <button type="button" disabled={disabled} onClick={() => onChange(!on)}
+      className={`px-2.5 py-1 rounded-md text-[11.5px] font-semibold border transition ${on
+        ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+        : 'border-surface-3 bg-surface-2 text-gray-400'}`}>
+      {on ? labels[0] : labels[1]}
+    </button>
+  );
+}
+
+const SEL = 'input-field !py-1 !px-2 text-[12px]';
+
+/* ─────────────────────────────────────────────────────────────────────── */
+
+export default function Scalper({ active = false }) {
+  const [view, setView] = useState('desk');
+  const [desk, setDesk] = useState(null);
+  const [err, setErr] = useState('');
+
+  const load = useCallback(async () => {
+    try {
+      const r = await api.scalperDesk();
+      if (r?.status === 'error') setErr(r.message);
+      else { setErr(''); setDesk(r); }
+    } catch (e) { setErr(String(e.message || e)); }
+  }, []);
+
+  useEffect(() => { if (active) load(); }, [active, load]);
+  useEffect(() => {
+    if (!active || view !== 'desk') return undefined;
+    const t = setInterval(() => { if (!document.hidden) load(); }, 10000);
+    return () => clearInterval(t);
+  }, [active, view, load]);
+
+  return (
+    <div className="space-y-4">
+      {/* Top banner — PAPER + source note */}
+      <div className="rounded-lg border border-brand-500/30 bg-brand-500/5 px-3 py-2 text-[12px] text-gray-300 flex items-start gap-2">
+        <Zap className="w-4 h-4 text-brand-300 mt-0.5 shrink-0" />
+        <div>
+          <b className="text-brand-300">Scalper · PAPER TRADING MODE</b> — consumes scores recorded by the OI Lab bias tape. No live broker orders are placed by this tool.
+          Index price (recorded by the tape) is used as the execution reference — clearly labelled as INDEX price throughout, not futures. This tool does not alter the OI Lab's score generation.
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2">
+        {[
+          ['desk', 'Desk', Radio],
+          ['ledger', 'Trade Ledger', HistoryIcon],
+          ['analytics', 'Analytics', BarChart3],
+          ['backtest', 'Backtest', FlaskConical],
+          ['rejected', 'Rejected Signals', AlertTriangle],
+          ['settings', 'Settings', SettingsIcon],
+        ].map(([id, lbl, Icon]) => (
+          <button key={id} onClick={() => setView(id)}
+            className={`px-3 py-1.5 rounded-md text-[12.5px] flex items-center gap-1.5 border ${view === id
+              ? 'border-brand-500/60 bg-brand-500/15 text-brand-300'
+              : 'border-surface-3 text-gray-400 hover:text-white'}`}>
+            <Icon className="w-3.5 h-3.5" />{lbl}
+          </button>
+        ))}
+        <div className="ml-auto flex items-center gap-2">
+          <button onClick={load} className="btn-secondary !py-1.5 !px-2" title="Refresh"><RefreshCw className="w-3.5 h-3.5" /></button>
+        </div>
+      </div>
+
+      {err && <div className="text-[12px] text-red-400 flex items-start gap-1.5"><AlertTriangle className="w-3.5 h-3.5 mt-0.5" />{err}</div>}
+
+      {view === 'desk' && (desk ? <Desk d={desk} reload={load} /> : <Empty>Loading the Scalper desk…</Empty>)}
+      {view === 'ledger' && <LedgerView />}
+      {view === 'analytics' && <AnalyticsView />}
+      {view === 'backtest' && <BacktestView />}
+      {view === 'rejected' && <RejectedView />}
+      {view === 'settings' && <SettingsView onSaved={load} />}
+    </div>
+  );
+}
+
+/* ── DESK ──────────────────────────────────────────────────────────── */
+
+function Desk({ d, reload }) {
+  const cfg = d.config || {};
+  const scores = d.scores || {};
+  const signals = d.signals || {};
+  const opens = d.open_positions || [];
+  const today = d.today || {};
+  return (
+    <div className="space-y-4">
+      <Section title="Today" right={<span className="text-[11px] text-gray-500 mono">{d.now}</span>}>
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+          <Stat label="Entries today" value={fmtInt(today.entries)} />
+          <Stat label="Closed today" value={fmtInt(today.closed)} />
+          <Stat label="Realised (pts)" value={fmtNum(today.realised_points)} valueClass={tone(today.realised_points)} />
+          <Stat label="Unrealised (pts)" value={fmtNum(today.unrealised_points)} valueClass={tone(today.unrealised_points)} />
+        </div>
+      </Section>
+
+      <div className="grid gap-3 lg:grid-cols-3">
+        {IDX.map((idx) => (
+          <SignalCard key={idx} idx={idx} cfg={cfg} score={scores[idx]} signal={signals[idx]} />
+        ))}
+      </div>
+
+      <OpenPositions rows={opens} reload={reload} />
+    </div>
+  );
+}
+
+function SignalCard({ idx, cfg, score, signal }) {
+  const icfg = (cfg.indices || {})[idx] || {};
+  const state = signal?.state || 'WAITING';
+  const sc = score?.ok ? score.score : null;
+  const callAt = icfg.entry_score_long;
+  const putAt = icfg.entry_score_short;
+  const scoreCls = !isNum(sc) ? 'text-gray-400'
+    : sc >= Number(callAt || 999) ? 'text-emerald-400'
+    : sc <= Number(putAt || -999) ? 'text-red-400'
+    : 'text-gray-100';
+  return (
+    <div className={`card !p-3 border-l-4`} style={{ borderLeftColor: IDX_COLORS[idx] }}>
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <div className="text-[13px] font-semibold text-gray-100">{idx}</div>
+          {icfg.enabled === false && <Badge>off</Badge>}
+        </div>
+        <Badge cls={STATE_CLS[state] || 'bg-surface-3 text-gray-300'}>{state}</Badge>
+      </div>
+      <div className="mt-2 grid grid-cols-3 gap-2">
+        <Stat label="Score" value={isNum(sc) ? fmtNum(sc, 1) : '—'} valueClass={scoreCls}
+          sub={score?.ok ? `${score.time} · ${score.age_min}m` : (score?.why || 'no tape')} />
+        <Stat label="Index" value={isNum(score?.spot) ? fmtNum(score.spot, 2) : '—'}
+          sub={`entry ≥ ${fmtNum(callAt, 0)} / ≤ ${fmtNum(putAt, 0)}`} />
+        <Stat label="Exits at" value={`${fmtNum(icfg.exit_score_long, 0)} / ${fmtNum(icfg.exit_score_short, 0)}`}
+          sub={describeExits(icfg)} />
+      </div>
+      {signal?.detail && <div className="text-[11.5px] text-gray-500 mt-2">{signal.detail}</div>}
+    </div>
+  );
+}
+
+function describeExits(icfg) {
+  const bits = [];
+  const h = icfg.max_hold || {};
+  if (h.unit === 'expiry') bits.push('hold to expiry');
+  else if (h.unit) bits.push(`${h.value}${h.unit[0]}`);
+  if (icfg.stop_loss?.enabled) bits.push(`SL ${icfg.stop_loss.points}`);
+  if (icfg.target?.enabled) bits.push(`TGT ${icfg.target.points}`);
+  return bits.join(' · ');
+}
+
+function OpenPositions({ rows, reload }) {
+  if (!rows.length) {
+    return (
+      <Section title="Open paper positions"
+        tip="Simulated positions managed by the engine. Index price moves are the execution reference.">
+        <Empty>No open paper positions right now.</Empty>
+      </Section>
+    );
+  }
+  const cols = ['Index', 'Dir', 'Signal', 'Entry', 'Index at entry', 'Live P&L (pts)', 'Max fav', 'Max adv', 'Trade'];
+  return (
+    <Section title={`Open paper positions (${rows.length})`}>
+      <div className="overflow-x-auto">
+        <table className="w-full text-[12px]">
+          <thead className="text-[10px] uppercase tracking-wider text-gray-500">
+            <tr className="border-b border-surface-3">
+              {cols.map((h, i) => <th key={i} className={`px-2 py-1.5 ${i >= 4 && i <= 7 ? 'text-right' : 'text-left'}`}>{h}</th>)}
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((p) => (
+              <tr key={p.id} className="border-b border-surface-3/50">
+                <td className="px-2 py-1.5"><Badge cls="bg-surface-3 text-gray-200">{p.index}</Badge></td>
+                <td className="px-2 py-1.5"><SideBadge side={p.direction} /></td>
+                <td className="px-2 py-1.5 mono text-[11px] text-gray-400">
+                  {p.signal_time} · sc {fmtNum(p.signal_score, 1)}
+                </td>
+                <td className="px-2 py-1.5 mono text-[11px] text-gray-300">{p.entry_time}</td>
+                <td className="px-2 py-1.5 text-right mono">{fmtNum(p.entry_spot, 2)}</td>
+                <td className={`px-2 py-1.5 text-right mono font-semibold ${tone(p.live_pnl_points)}`}>{fmtNum(p.live_pnl_points, 2)}</td>
+                <td className="px-2 py-1.5 text-right mono text-emerald-400">{fmtNum(p.max_fav, 2)}</td>
+                <td className="px-2 py-1.5 text-right mono text-red-400">{fmtNum(p.max_adv, 2)}</td>
+                <td className="px-2 py-1.5 text-gray-500 mono text-[11px]">#{p.id}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </Section>
+  );
+}
+
+/* ── LEDGER ─────────────────────────────────────────────────────────── */
+
+function useLedger(initial = {}) {
+  const [filters, setFilters] = useState({ source: 'paper', index: '', day_from: '', day_to: '', ...initial });
+  const [data, setData] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+
+  const load = useCallback(async () => {
+    setBusy(true); setErr('');
+    try {
+      const payload = Object.fromEntries(Object.entries(filters).filter(([, v]) => v !== '' && v !== null && v !== undefined));
+      const r = await api.scalperLedger(payload);
+      if (r?.status === 'error') setErr(r.message); else setData(r);
+    } catch (e) { setErr(String(e.message || e)); } finally { setBusy(false); }
+  }, [filters]);
+
+  useEffect(() => { load(); }, [load]);
+  return { filters, setFilters, data, busy, err, load };
+}
+
+function LedgerView() {
+  const { filters, setFilters, data, busy, err, load } = useLedger();
+  const [dlBusy, setDlBusy] = useState('');
+
+  const download = async (kind) => {
+    setDlBusy(kind);
+    try {
+      const payload = Object.fromEntries(Object.entries(filters).filter(([, v]) => v !== '' && v !== null && v !== undefined));
+      const blob = await api.scalperLedgerDownload(kind, { ...payload, limit: 10000 });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `scalper_ledger.${kind}`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (e) {
+      alert(`Download failed: ${e.message || e}`);
+    } finally { setDlBusy(''); }
+  };
+
+  return (
+    <div className="space-y-3">
+      <Section title="Filters">
+        <div className="flex flex-wrap items-end gap-2">
+          <label className="block"><div className="text-[10px] uppercase tracking-wider text-gray-500 mb-0.5">Source</div>
+            <select className={SEL} value={filters.source} onChange={(e) => setFilters({ ...filters, source: e.target.value })}>
+              <option value="paper">Paper trades</option>
+              <option value="backtest">Backtest runs</option>
+            </select>
+          </label>
+          <label className="block"><div className="text-[10px] uppercase tracking-wider text-gray-500 mb-0.5">Index</div>
+            <select className={SEL} value={filters.index} onChange={(e) => setFilters({ ...filters, index: e.target.value })}>
+              <option value="">All</option>
+              {IDX.map((i) => <option key={i} value={i}>{i}</option>)}
+            </select>
+          </label>
+          <label className="block"><div className="text-[10px] uppercase tracking-wider text-gray-500 mb-0.5">From</div>
+            <input type="date" className={SEL} value={filters.day_from} onChange={(e) => setFilters({ ...filters, day_from: e.target.value })} />
+          </label>
+          <label className="block"><div className="text-[10px] uppercase tracking-wider text-gray-500 mb-0.5">To</div>
+            <input type="date" className={SEL} value={filters.day_to} onChange={(e) => setFilters({ ...filters, day_to: e.target.value })} />
+          </label>
+          <button onClick={load} className="btn-secondary !py-1.5 !px-3 text-[12px]" disabled={busy}>
+            <RefreshCw className={`w-3.5 h-3.5 inline mr-1 ${busy ? 'animate-spin' : ''}`} />Reload
+          </button>
+          <div className="ml-auto flex gap-2">
+            <button onClick={() => download('csv')} disabled={!!dlBusy} className="btn-secondary !py-1.5 !px-3 text-[12px]">
+              <Download className="w-3.5 h-3.5 inline mr-1" />CSV
+            </button>
+            <button onClick={() => download('txt')} disabled={!!dlBusy} className="btn-secondary !py-1.5 !px-3 text-[12px]">
+              <FileText className="w-3.5 h-3.5 inline mr-1" />TXT
+            </button>
+          </div>
+        </div>
+      </Section>
+      {err && <div className="text-[12px] text-red-400">{err}</div>}
+      <LedgerTable data={data} />
+    </div>
+  );
+}
+
+function LedgerTable({ data }) {
+  if (!data) return <Empty>Loading…</Empty>;
+  if (!data.rows?.length) return <Empty>No trades for the chosen filters.</Empty>;
+  return (
+    <Section title={`Trades (${data.count}) — audit columns`}
+      tip="Date | Sig | Entry | Exit | Dir | Sc | EntSpot | IdxPnL | MaxFav | MaxAdv | Result — the exact shape the research asked for.">
+      <div className="overflow-x-auto">
+        <table className="w-full text-[12px]">
+          <thead className="text-[10px] uppercase tracking-wider text-gray-500">
+            <tr className="border-b border-surface-3">
+              <th className="px-2 py-1.5 text-left">#</th>
+              <th className="px-2 py-1.5 text-left">Index</th>
+              {data.columns.map((c) => <th key={c} className="px-2 py-1.5 text-left">{c}</th>)}
+              <th className="px-2 py-1.5 text-left">Reason</th>
+            </tr>
+          </thead>
+          <tbody>
+            {data.rows.map((r, i) => (
+              <tr key={r._id} className={`border-b border-surface-3/50 ${r._ambiguous ? 'bg-amber-500/5' : ''}`}>
+                <td className="px-2 py-1 mono text-gray-500">{data.rows.length - i}</td>
+                <td className="px-2 py-1"><Badge>{r._index}</Badge></td>
+                {data.columns.map((c) => {
+                  const v = r[c];
+                  const cell = c === 'Dir' ? <SideBadge side={v} />
+                    : c === 'Result' ? <Badge cls={v === 'WIN' ? 'bg-emerald-500/15 text-emerald-300'
+                      : v === 'LOSS' ? 'bg-red-500/15 text-red-300' : 'bg-surface-3 text-gray-300'}>{v || '—'}</Badge>
+                    : c === 'IdxPnL' ? <span className={`mono ${tone(v)}`}>{isNum(v) ? fmtNum(v, 2) : (v || '—')}</span>
+                    : <span className="mono text-gray-200">{v === '' || v == null ? '—' : v}</span>;
+                  return <td key={c} className="px-2 py-1">{cell}</td>;
+                })}
+                <td className="px-2 py-1 text-[10.5px] text-gray-500">
+                  {r._exit_reason || (r._state === 'OPEN' ? 'open' : '')}
+                  {r._ambiguous ? ' · ambiguous (SL/TGT same candle)' : ''}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </Section>
+  );
+}
+
+/* ── ANALYTICS ───────────────────────────────────────────────────────── */
+
+function AnalyticsView() {
+  const [source, setSource] = useState('paper');
+  const [index, setIndex] = useState('');
+  const [data, setData] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+
+  const load = useCallback(async () => {
+    setBusy(true); setErr('');
+    try {
+      const p = { source };
+      if (index) p.index = index;
+      const r = await api.scalperAnalytics(p);
+      if (r?.status === 'error') setErr(r.message); else setData(r);
+    } catch (e) { setErr(String(e.message || e)); } finally { setBusy(false); }
+  }, [source, index]);
+
+  useEffect(() => { load(); }, [load]);
+
+  const s = data?.summary || {};
+
+  return (
+    <div className="space-y-3">
+      <div className="flex items-center gap-2">
+        <select className={SEL} value={source} onChange={(e) => setSource(e.target.value)}>
+          <option value="paper">Paper</option>
+          <option value="backtest">Backtests</option>
+        </select>
+        <select className={SEL} value={index} onChange={(e) => setIndex(e.target.value)}>
+          <option value="">All indices</option>
+          {IDX.map((i) => <option key={i} value={i}>{i}</option>)}
+        </select>
+        <button onClick={load} className="btn-secondary !py-1.5 !px-3 text-[12px]">
+          <RefreshCw className={`w-3.5 h-3.5 inline mr-1 ${busy ? 'animate-spin' : ''}`} />Reload
+        </button>
+      </div>
+      {err && <div className="text-[12px] text-red-400">{err}</div>}
+      {!data || !data.count ? (
+        <Empty>No closed trades yet for the chosen filters.</Empty>
+      ) : (
+        <>
+          <Section title="Headline">
+            <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-2">
+              <Stat label="Trades" value={fmtInt(s.trades)} />
+              <Stat label="Win rate" value={`${fmtNum(s.win_rate, 1)}%`} valueClass={tone(s.win_rate - 50)} />
+              <Stat label="Net (pts)" value={fmtNum(s.net_points, 2)} valueClass={tone(s.net_points)} />
+              <Stat label="Gross (pts)" value={fmtNum(s.gross_points, 2)} />
+              <Stat label="Wins" value={fmtInt(s.wins)} valueClass="text-emerald-300" />
+              <Stat label="Losses" value={fmtInt(s.losses)} valueClass="text-red-300" />
+              <Stat label="Profit factor" value={isNum(s.profit_factor) ? fmtNum(s.profit_factor, 2) : '—'} />
+              <Stat label="Avg win" value={fmtNum(s.avg_win, 2)} valueClass="text-emerald-300" />
+              <Stat label="Avg loss" value={fmtNum(s.avg_loss, 2)} valueClass="text-red-300" />
+              <Stat label="Best" value={fmtNum(s.best_trade, 2)} />
+              <Stat label="Worst" value={fmtNum(s.worst_trade, 2)} />
+              <Stat label="Max drawdown" value={fmtNum(s.max_drawdown, 2)} valueClass="text-red-300" />
+              <Stat label="Avg hold (min)" value={fmtNum(s.avg_holding_min, 1)} />
+              <Stat label="Longest win streak" value={fmtInt(s.longest_win_streak)} />
+              <Stat label="Longest loss streak" value={fmtInt(s.longest_loss_streak)} />
+            </div>
+          </Section>
+          <div className="grid gap-3 lg:grid-cols-2">
+            <Section title="Equity curve (cumulative net points)">
+              <div style={{ width: '100%', height: 260 }}>
+                <ResponsiveContainer>
+                  <AreaChart data={data.equity} margin={{ top: 5, right: 10, left: 0, bottom: 0 }}>
+                    <CartesianGrid stroke="#232f43" strokeDasharray="3 3" />
+                    <XAxis dataKey="i" tick={{ fontSize: 10, fill: '#6b7280' }} />
+                    <YAxis tick={{ fontSize: 10, fill: '#6b7280' }} />
+                    <Tooltip contentStyle={{ background: '#0b1220', border: '1px solid #232f43', fontSize: 12 }}
+                      formatter={(v) => fmtNum(v, 2)} labelFormatter={(l) => `trade #${l}`} />
+                    <ReferenceLine y={0} stroke="#6b7280" />
+                    <Area type="monotone" dataKey="cum" stroke="#3987e5" fill="#3987e5" fillOpacity={0.2} />
+                  </AreaChart>
+                </ResponsiveContainer>
+              </div>
+            </Section>
+            <Section title="Drawdown">
+              <div style={{ width: '100%', height: 260 }}>
+                <ResponsiveContainer>
+                  <AreaChart data={data.drawdown} margin={{ top: 5, right: 10, left: 0, bottom: 0 }}>
+                    <CartesianGrid stroke="#232f43" strokeDasharray="3 3" />
+                    <XAxis dataKey="i" tick={{ fontSize: 10, fill: '#6b7280' }} />
+                    <YAxis tick={{ fontSize: 10, fill: '#6b7280' }} />
+                    <Tooltip contentStyle={{ background: '#0b1220', border: '1px solid #232f43', fontSize: 12 }}
+                      formatter={(v) => fmtNum(v, 2)} />
+                    <Area type="monotone" dataKey="dd" stroke="#d95926" fill="#d95926" fillOpacity={0.25} />
+                  </AreaChart>
+                </ResponsiveContainer>
+              </div>
+            </Section>
+            <Section title="Daily P&L (net points)">
+              <div style={{ width: '100%', height: 240 }}>
+                <ResponsiveContainer>
+                  <BarChart data={data.daily} margin={{ top: 5, right: 10, left: 0, bottom: 0 }}>
+                    <CartesianGrid stroke="#232f43" strokeDasharray="3 3" />
+                    <XAxis dataKey="date" tick={{ fontSize: 9, fill: '#6b7280' }} />
+                    <YAxis tick={{ fontSize: 10, fill: '#6b7280' }} />
+                    <Tooltip contentStyle={{ background: '#0b1220', border: '1px solid #232f43', fontSize: 12 }}
+                      formatter={(v) => fmtNum(v, 2)} />
+                    <ReferenceLine y={0} stroke="#6b7280" />
+                    <Bar dataKey="net">
+                      {data.daily.map((e, i) => <Cell key={i} fill={e.net >= 0 ? '#199e70' : '#d95926'} />)}
+                    </Bar>
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            </Section>
+            <Section title="Win / Loss / Breakeven">
+              <div style={{ width: '100%', height: 240 }}>
+                <ResponsiveContainer>
+                  <PieChart>
+                    <Pie data={Object.entries(data.mix || {}).map(([name, value]) => ({ name, value }))}
+                      dataKey="value" nameKey="name" outerRadius={80} label>
+                      {['#199e70', '#d95926', '#6b7280'].map((c, i) => <Cell key={i} fill={c} />)}
+                    </Pie>
+                    <Tooltip contentStyle={{ background: '#0b1220', border: '1px solid #232f43', fontSize: 12 }} />
+                    <Legend />
+                  </PieChart>
+                </ResponsiveContainer>
+              </div>
+            </Section>
+          </div>
+          <Section title="By index / by direction">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <BreakdownTable title="By index" data={data.by_index} />
+              <BreakdownTable title="By direction" data={data.by_dir} />
+            </div>
+          </Section>
+        </>
+      )}
+    </div>
+  );
+}
+
+function BreakdownTable({ title, data }) {
+  const rows = Object.entries(data || {});
+  if (!rows.length) return null;
+  return (
+    <div className="border border-surface-3 rounded-lg">
+      <div className="text-[11px] uppercase tracking-wider text-gray-500 px-3 py-2 border-b border-surface-3">{title}</div>
+      <table className="w-full text-[12px]">
+        <thead className="text-[10px] uppercase tracking-wider text-gray-500">
+          <tr><th className="px-2 py-1.5 text-left">Group</th><th className="px-2 py-1.5 text-right">Trades</th>
+            <th className="px-2 py-1.5 text-right">Win rate</th><th className="px-2 py-1.5 text-right">Net</th><th className="px-2 py-1.5 text-right">Avg</th></tr>
+        </thead>
+        <tbody>
+          {rows.map(([k, v]) => (
+            <tr key={k} className="border-t border-surface-3/50">
+              <td className="px-2 py-1">{k}</td>
+              <td className="px-2 py-1 text-right mono">{v.trades}</td>
+              <td className="px-2 py-1 text-right mono">{fmtNum(v.win_rate, 1)}%</td>
+              <td className={`px-2 py-1 text-right mono ${tone(v.net)}`}>{fmtNum(v.net, 2)}</td>
+              <td className={`px-2 py-1 text-right mono ${tone(v.avg)}`}>{fmtNum(v.avg, 2)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+/* ── BACKTEST ───────────────────────────────────────────────────────── */
+
+function BacktestView() {
+  const [start, setStart] = useState(daysAgo(30));
+  const [end, setEnd] = useState(today());
+  const [indices, setIndices] = useState(['NIFTY']);
+  const [job, setJob] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  const timer = useRef(null);
+
+  const toggle = (i) => setIndices((cur) => cur.includes(i) ? cur.filter((x) => x !== i) : [...cur, i]);
+
+  const run = async () => {
+    setErr(''); setJob(null); setBusy(true);
+    try {
+      const r = await api.scalperBacktest({ start, end, indices });
+      if (r?.status === 'error') { setErr(r.message); return; }
+      pollJob(r.job_id);
+    } catch (e) { setErr(String(e.message || e)); } finally { setBusy(false); }
+  };
+
+  const pollJob = (id) => {
+    const poll = async () => {
+      try {
+        const r = await api.scalperBacktestJob(id);
+        if (r?.job) {
+          setJob(r.job);
+          if (r.job.status !== 'running') { if (timer.current) clearInterval(timer.current); timer.current = null; }
+        }
+      } catch (_) { /* keep polling */ }
+    };
+    poll();
+    timer.current = setInterval(poll, 1500);
+  };
+  useEffect(() => () => { if (timer.current) clearInterval(timer.current); }, []);
+
+  return (
+    <div className="space-y-3">
+      <Section title="Run a chronological backtest"
+        tip="Uses the SAME rules as the live paper engine. No look-ahead: the entry fills on the open of the minute AFTER the confirmation closes.">
+        <div className="flex flex-wrap items-end gap-3">
+          <label className="block"><div className="text-[10px] uppercase tracking-wider text-gray-500 mb-0.5">From</div>
+            <input type="date" className={SEL} value={start} onChange={(e) => setStart(e.target.value)} />
+          </label>
+          <label className="block"><div className="text-[10px] uppercase tracking-wider text-gray-500 mb-0.5">To</div>
+            <input type="date" className={SEL} value={end} onChange={(e) => setEnd(e.target.value)} />
+          </label>
+          <div className="flex items-center gap-1.5">
+            {IDX.map((i) => (
+              <button key={i} type="button" onClick={() => toggle(i)}
+                className={`px-2.5 py-1 rounded border text-[11.5px] font-semibold ${indices.includes(i)
+                  ? 'border-brand-500/60 bg-brand-500/15 text-brand-300'
+                  : 'border-surface-3 text-gray-400'}`}>{i}</button>
+            ))}
+          </div>
+          <button onClick={run} disabled={busy || !indices.length} className="btn-primary !py-1.5 !px-3 text-[12.5px] flex items-center gap-1.5">
+            <FlaskConical className="w-3.5 h-3.5" />Run backtest
+          </button>
+        </div>
+        <div className="text-[11.5px] text-gray-500 mt-2">
+          Uses settings currently saved per index. Change them in the <b>Settings</b> tab, then rerun.
+          The engine reads the recorded OI Lab bias tape — days with no tape are skipped (not simulated).
+        </div>
+      </Section>
+      {err && <div className="text-[12px] text-red-400">{err}</div>}
+      {job && (
+        <Section title={`Backtest job ${job.id}`}
+          right={<span className="text-[11px] text-gray-500 mono">{job.status} · {job.elapsed_s || 0}s</span>}>
+          <div className="text-[12px] text-gray-400 mb-2">{job.progress || ''}{job.message && <span className="text-red-400"> · {job.message}</span>}</div>
+          {job.result && <BacktestResult res={job.result} />}
+        </Section>
+      )}
+    </div>
+  );
+}
+
+function BacktestResult({ res }) {
+  const s = res.analytics?.summary || {};
+  const equity = res.analytics?.equity || [];
+  return (
+    <div className="space-y-3">
+      <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-2">
+        <Stat label="Trades" value={fmtInt(s.trades)} />
+        <Stat label="Win rate" value={`${fmtNum(s.win_rate, 1)}%`} />
+        <Stat label="Net (pts)" value={fmtNum(s.net_points, 2)} valueClass={tone(s.net_points)} />
+        <Stat label="Profit factor" value={isNum(s.profit_factor) ? fmtNum(s.profit_factor, 2) : '—'} />
+        <Stat label="Max drawdown" value={fmtNum(s.max_drawdown, 2)} valueClass="text-red-300" />
+        <Stat label="Avg hold (min)" value={fmtNum(s.avg_holding_min, 1)} />
+      </div>
+      {equity.length > 0 && (
+        <div style={{ width: '100%', height: 220 }}>
+          <ResponsiveContainer>
+            <AreaChart data={equity}>
+              <CartesianGrid stroke="#232f43" strokeDasharray="3 3" />
+              <XAxis dataKey="i" tick={{ fontSize: 10, fill: '#6b7280' }} />
+              <YAxis tick={{ fontSize: 10, fill: '#6b7280' }} />
+              <Tooltip contentStyle={{ background: '#0b1220', border: '1px solid #232f43', fontSize: 12 }} />
+              <ReferenceLine y={0} stroke="#6b7280" />
+              <Area type="monotone" dataKey="cum" stroke="#3987e5" fill="#3987e5" fillOpacity={0.2} />
+            </AreaChart>
+          </ResponsiveContainer>
+        </div>
+      )}
+      <LedgerTable data={res.ledger} />
+      {res.rejected?.length > 0 && (
+        <Section title={`Rejected signals during this run (${res.rejected.length})`}>
+          <RejectedTable rows={res.rejected} />
+        </Section>
+      )}
+    </div>
+  );
+}
+
+/* ── REJECTED SIGNALS ──────────────────────────────────────────────── */
+
+function RejectedView() {
+  const [source, setSource] = useState('paper');
+  const [rows, setRows] = useState([]);
+  const [busy, setBusy] = useState(false);
+
+  const load = useCallback(async () => {
+    setBusy(true);
+    try {
+      const r = await api.scalperRejected({ source });
+      if (r?.status === 'ok') setRows(r.rows || []);
+    } finally { setBusy(false); }
+  }, [source]);
+
+  useEffect(() => { load(); }, [load]);
+
+  return (
+    <div className="space-y-3">
+      <div className="flex items-center gap-2">
+        <select className={SEL} value={source} onChange={(e) => setSource(e.target.value)}>
+          <option value="paper">Paper</option>
+          <option value="backtest">Backtest</option>
+        </select>
+        <button onClick={load} className="btn-secondary !py-1.5 !px-3 text-[12px]"><RefreshCw className={`w-3.5 h-3.5 inline mr-1 ${busy ? 'animate-spin' : ''}`} />Reload</button>
+      </div>
+      {rows.length ? <RejectedTable rows={rows} /> : <Empty>No rejected signals yet.</Empty>}
+    </div>
+  );
+}
+
+function RejectedTable({ rows }) {
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full text-[12px]">
+        <thead className="text-[10px] uppercase tracking-wider text-gray-500">
+          <tr className="border-b border-surface-3">
+            <th className="px-2 py-1.5 text-left">Date</th><th className="px-2 py-1.5 text-left">Time</th>
+            <th className="px-2 py-1.5 text-left">Index</th><th className="px-2 py-1.5 text-left">Dir</th>
+            <th className="px-2 py-1.5 text-right">Score</th><th className="px-2 py-1.5 text-left">Reason</th>
+            <th className="px-2 py-1.5 text-left">Detail</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((r) => (
+            <tr key={r.id} className="border-b border-surface-3/50">
+              <td className="px-2 py-1 mono">{r.date}</td>
+              <td className="px-2 py-1 mono">{r.time}</td>
+              <td className="px-2 py-1"><Badge>{r.index}</Badge></td>
+              <td className="px-2 py-1"><Badge>{r.direction || '—'}</Badge></td>
+              <td className="px-2 py-1 text-right mono">{fmtNum(r.score, 1)}</td>
+              <td className="px-2 py-1 text-amber-300">{r.reason}</td>
+              <td className="px-2 py-1 text-gray-400 text-[11px]">{r.detail}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+/* ── SETTINGS ───────────────────────────────────────────────────────── */
+
+function SettingsView({ onSaved }) {
+  const [cfg, setCfg] = useState(null);
+  const [form, setForm] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  const [note, setNote] = useState('');
+
+  const load = useCallback(async () => {
+    try {
+      const r = await api.scalperConfig();
+      if (r?.status === 'ok') { setCfg(r.config); setForm(formOf(r.config)); setErr(''); }
+      else if (r?.status === 'error') setErr(r.message);
+    } catch (e) { setErr(String(e.message || e)); }
+  }, []);
+  useEffect(() => { load(); }, [load]);
+
+  const save = async () => {
+    setBusy(true); setErr(''); setNote('');
+    try {
+      const payload = { indices: {} };
+      IDX.forEach((idx) => { payload.indices[idx] = payloadOf(form.indices[idx]); });
+      payload.score_max_age_min = Number(form.score_max_age_min);
+      const r = await api.scalperSaveConfig(payload);
+      if (r?.status === 'error') { setErr(r.message); }
+      else { setCfg(r.config); setForm(formOf(r.config)); setNote('Saved.'); onSaved?.(); }
+    } catch (e) { setErr(String(e.message || e)); } finally { setBusy(false); }
+  };
+
+  const reset = async () => {
+    if (!window.confirm('Reset every Scalper setting to defaults?')) return;
+    setBusy(true); setErr(''); setNote('');
+    try {
+      const r = await api.scalperResetConfig();
+      if (r?.status === 'ok') { setCfg(r.config); setForm(formOf(r.config)); setNote('Reset.'); onSaved?.(); }
+      else setErr(r.message || 'reset failed');
+    } catch (e) { setErr(String(e.message || e)); } finally { setBusy(false); }
+  };
+
+  const clearPaper = async () => {
+    if (!window.confirm('Delete ALL paper trades and rejected-signal audit for this user? This cannot be undone.')) return;
+    const r = await api.scalperClear({ confirm: true, source: 'paper' });
+    if (r?.status === 'ok') { setNote(`Deleted ${r.deleted} paper trades.`); onSaved?.(); }
+    else setErr(r?.message || 'clear failed');
+  };
+
+  if (!form) return <Empty>Loading settings…</Empty>;
+
+  const setIdx = (k, patch) => setForm((cur) => ({ ...cur, indices: { ...cur.indices, [k]: { ...cur.indices[k], ...patch } } }));
+  const setIdxNested = (k, field, patch) => setForm((cur) => ({ ...cur, indices: { ...cur.indices, [k]: { ...cur.indices[k], [field]: { ...(cur.indices[k][field] || {}), ...patch } } } }));
+
+  const rows = [
+    { key: 'enabled', label: 'Trade this index', render: (k, v) => <Toggle on={v.enabled} onChange={(x) => setIdx(k, { enabled: x })} labels={['Trading', 'Off']} /> },
+    { key: 'directions', label: 'Allow', render: (k, v) => (
+      <div className="flex gap-1.5">
+        <Toggle on={v.allow_long} onChange={(x) => setIdx(k, { allow_long: x })} labels={['Long', 'Long off']} />
+        <Toggle on={v.allow_short} onChange={(x) => setIdx(k, { allow_short: x })} labels={['Short', 'Short off']} />
+      </div>
+    )},
+    { key: 'entry_long', label: 'Enter LONG at score ≥', render: (k, v) => (
+      <NumField value={v.entry_score_long} min={1} max={100} step={1} onChange={(x) => setIdx(k, { entry_score_long: x })} />
+    )},
+    { key: 'entry_short', label: 'Enter SHORT at score ≤', render: (k, v) => (
+      <NumField value={v.entry_score_short} min={-100} max={-1} step={1} onChange={(x) => setIdx(k, { entry_score_short: x })} />
+    )},
+    { key: 'confirm', label: 'Confirmation candles', hint: 'closed one-minute candles', render: (k, v) => (
+      <NumField value={v.confirm_candles} min={1} max={5} step={1} onChange={(x) => setIdx(k, { confirm_candles: x })} />
+    )},
+    { key: 'exit_long', label: 'Exit LONG when score ≤', render: (k, v) => (
+      <NumField value={v.exit_score_long} min={-100} max={100} step={1} onChange={(x) => setIdx(k, { exit_score_long: x })} />
+    )},
+    { key: 'exit_short', label: 'Exit SHORT when score ≥', render: (k, v) => (
+      <NumField value={v.exit_score_short} min={-100} max={100} step={1} onChange={(x) => setIdx(k, { exit_score_short: x })} />
+    )},
+    { key: 'sl', label: 'Stop loss (index points)', render: (k, v) => (
+      <div className="flex items-center gap-1.5">
+        <Toggle on={!!v.stop_loss?.enabled} onChange={(x) => setIdxNested(k, 'stop_loss', { enabled: x })} />
+        <NumField value={v.stop_loss?.points} min={0} max={10000} step={5} width="w-20"
+          disabled={!v.stop_loss?.enabled} onChange={(x) => setIdxNested(k, 'stop_loss', { points: x })} />
+      </div>
+    )},
+    { key: 'tgt', label: 'Target (index points)', render: (k, v) => (
+      <div className="flex items-center gap-1.5">
+        <Toggle on={!!v.target?.enabled} onChange={(x) => setIdxNested(k, 'target', { enabled: x })} />
+        <NumField value={v.target?.points} min={0} max={10000} step={5} width="w-20"
+          disabled={!v.target?.enabled} onChange={(x) => setIdxNested(k, 'target', { points: x })} />
+      </div>
+    )},
+    { key: 'hold', label: 'Max holding time', render: (k, v) => (
+      <div className="flex items-center gap-1.5">
+        <select className={SEL} value={v.max_hold?.unit || 'minutes'}
+          onChange={(e) => setIdxNested(k, 'max_hold', { unit: e.target.value, value: e.target.value === 'expiry' ? 0 : (v.max_hold?.value || 20) })}>
+          {HOLD_UNITS.map(([u, l]) => <option key={u} value={u}>{l}</option>)}
+        </select>
+        {v.max_hold?.unit !== 'expiry' && (
+          <NumField value={v.max_hold?.value} min={1} max={375} step={1} width="w-16"
+            onChange={(x) => setIdxNested(k, 'max_hold', { value: x })} />
+        )}
+      </div>
+    )},
+    { key: 'max_per_day', label: 'Max trades / day', render: (k, v) => (
+      <NumField value={v.max_trades_per_day} min={1} max={20} step={1} onChange={(x) => setIdx(k, { max_trades_per_day: x })} />
+    )},
+    { key: 'max_open', label: 'Max open positions', render: (k, v) => (
+      <NumField value={v.max_open_positions} min={1} max={5} step={1} onChange={(x) => setIdx(k, { max_open_positions: x })} />
+    )},
+    { key: 'cost', label: 'Brokerage / costs (pts)', render: (k, v) => (
+      <NumField value={v.cost_points} min={0} max={1000} step={0.25} width="w-20" onChange={(x) => setIdx(k, { cost_points: x })} />
+    )},
+    { key: 'slip', label: 'Slippage (pts)', render: (k, v) => (
+      <NumField value={v.slippage_points} min={0} max={1000} step={0.25} width="w-20" onChange={(x) => setIdx(k, { slippage_points: x })} />
+    )},
+    { key: 'entry_from', label: 'Entry window starts', render: (k, v) => (
+      <input type="time" className={SEL} value={toHHMM(v.entry_from)} onChange={(e) => setIdx(k, { entry_from: fromHHMM(e.target.value) })} />
+    )},
+    { key: 'entry_cutoff', label: 'No new entries after', render: (k, v) => (
+      <input type="time" className={SEL} value={toHHMM(v.entry_cutoff)} onChange={(e) => setIdx(k, { entry_cutoff: fromHHMM(e.target.value) })} />
+    )},
+    { key: 'squareoff', label: 'Mandatory square-off', render: (k, v) => (
+      <input type="time" className={SEL} value={toHHMM(v.squareoff)} onChange={(e) => setIdx(k, { squareoff: fromHHMM(e.target.value) })} />
+    )},
+    { key: 'reversal', label: 'Reversal mode', render: (k, v) => (
+      <select className={SEL} value={v.reversal_mode} onChange={(e) => setIdx(k, { reversal_mode: e.target.value })}>
+        {REVERSAL_MODES.map(([val, lbl]) => <option key={val} value={val}>{lbl}</option>)}
+      </select>
+    )},
+  ];
+
+  return (
+    <div className="space-y-3">
+      <Section title="Per-index settings"
+        tip="Each index is independent. Change NIFTY without touching BANKNIFTY or SENSEX — the way the user asked for it.">
+        <div className="overflow-x-auto">
+          <table className="w-full text-[12px]">
+            <thead>
+              <tr className="border-b border-surface-3">
+                <th className="px-2 py-1.5 text-left text-[10px] uppercase tracking-wider text-gray-500 w-56">Setting</th>
+                {IDX.map((k) => (
+                  <th key={k} className="px-2 py-1.5 text-left">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[12.5px] font-semibold text-gray-100">{k}</span>
+                      <Badge>paper</Badge>
+                    </div>
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((r) => (
+                <tr key={r.key} className="border-b border-surface-3/50 align-middle">
+                  <td className="px-2 py-2 text-[11.5px] text-gray-400">
+                    {r.label}
+                    {r.hint && <div className="text-[10px] text-gray-600">{r.hint}</div>}
+                  </td>
+                  {IDX.map((k) => <td key={k} className="px-2 py-2">{r.render(k, form.indices[k])}</td>)}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </Section>
+
+      <Section title="Shared">
+        <div className="flex flex-wrap items-end gap-3">
+          <label className="block"><div className="text-[10px] uppercase tracking-wider text-gray-500 mb-0.5">Score max age (minutes)</div>
+            <NumField value={form.score_max_age_min} min={1} max={30} step={1} width="w-16"
+              onChange={(x) => setForm({ ...form, score_max_age_min: x })} />
+          </label>
+          <div className="text-[11px] text-gray-500">
+            The tape writes once per minute; this is the staleness tolerance. Older than this and the Scalper holds off new entries on that index.
+          </div>
+        </div>
+      </Section>
+
+      <div className="flex items-center gap-2">
+        <button onClick={save} disabled={busy} className="btn-primary !py-1.5 !px-3 text-[12.5px]">Save</button>
+        <button onClick={reset} disabled={busy} className="btn-secondary !py-1.5 !px-3 text-[12.5px]">Reset to defaults</button>
+        <button onClick={clearPaper} disabled={busy} className="btn-secondary !py-1.5 !px-3 text-[12.5px] flex items-center gap-1.5">
+          <Trash2 className="w-3.5 h-3.5" />Clear paper history
+        </button>
+        {note && <span className="text-[12px] text-emerald-300">{note}</span>}
+        {err && <span className="text-[12px] text-red-400">{err}</span>}
+      </div>
+    </div>
+  );
+}
+
+function formOf(cfg) {
+  const out = { indices: {}, score_max_age_min: cfg.score_max_age_min ?? 3 };
+  IDX.forEach((k) => {
+    const i = (cfg.indices || {})[k] || {};
+    out.indices[k] = { ...i };
+  });
+  return out;
+}
+
+function payloadOf(i) {
+  return {
+    enabled: !!i.enabled,
+    allow_long: !!i.allow_long,
+    allow_short: !!i.allow_short,
+    entry_score_long: Number(i.entry_score_long),
+    entry_score_short: Number(i.entry_score_short),
+    exit_score_long: Number(i.exit_score_long),
+    exit_score_short: Number(i.exit_score_short),
+    confirm_candles: Number(i.confirm_candles),
+    stop_loss: { enabled: !!i.stop_loss?.enabled, points: Number(i.stop_loss?.points || 0) },
+    target: { enabled: !!i.target?.enabled, points: Number(i.target?.points || 0) },
+    max_hold: { unit: i.max_hold?.unit || 'minutes', value: Number(i.max_hold?.value || 0) },
+    max_trades_per_day: Number(i.max_trades_per_day),
+    max_open_positions: Number(i.max_open_positions),
+    cost_points: Number(i.cost_points),
+    slippage_points: Number(i.slippage_points),
+    entry_from: Number(i.entry_from),
+    entry_cutoff: Number(i.entry_cutoff),
+    squareoff: Number(i.squareoff),
+    reversal_mode: i.reversal_mode,
+  };
+}

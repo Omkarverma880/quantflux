@@ -1,0 +1,704 @@
+"""
+Scalper engine — paper trading on the OI Lab bias tape.
+
+How it works (one call per minute, per user):
+
+    1. Read the latest minute of the OI Lab bias tape (OIBiasTick) for each index the
+       Scalper is enabled on. These are rows the OI Lab writes itself — we never compute
+       or alter a score here.
+    2. For the most recent CLOSED candle (minute strictly less than "now"):
+         a. Manage open paper trades — score exit, SL/TGT, max hold, mandatory square-off.
+         b. If no position is open for that index, check for an entry signal using the
+            last ``confirm_candles`` closed candles.
+    3. Everything is written to ``scalper_trade`` so a page refresh or restart recovers
+       the state exactly.
+
+PAPER ONLY. No order path exists in this module — a scalper is a research tool here and
+nothing in this file reaches for the broker, by design and on purpose.
+
+Isolation: only two external reads are made —
+    - the OI Lab bias tape (research.oi_lab.bias_tape via the OIBiasTick model) — read-only
+    - the user's Scalper config (strategy_configs) — this engine's own row
+Nothing in oi_lab / oi_autotrade / anywhere else is mutated.
+"""
+from __future__ import annotations
+
+import threading
+import time as _time
+from datetime import date, datetime, timedelta
+from typing import Optional
+
+from sqlalchemy import and_
+from sqlalchemy.exc import IntegrityError
+
+from core.logger import get_logger
+from core.models import OIBiasTick
+from research.oi_lab import indices as IX
+from research.scalper import config as CFG
+from research.scalper import signals as SIG
+from research.scalper.models import ScalperSkippedSignal, ScalperTrade
+
+logger = get_logger("research.scalper.engine")
+
+_tick_lock = threading.Lock()
+_last_minute: dict[tuple[int, str], int] = {}
+
+
+def _ist_now() -> datetime:
+    return IX.now_ist()
+
+
+def _ist_today() -> date:
+    return _ist_now().date()
+
+
+def _load_bars(db, index: str, day: date) -> list[dict]:
+    """One day's recorded tape for an index, ordered by minute.
+
+    Each row is already the minute's snapshot — we treat ``score`` as score_close and,
+    because the tape writes one row per minute, score_close is also score_open / high /
+    low for that minute (there is no sub-minute series here). The index ``spot`` is
+    both open and close of the minute.
+    """
+    rows = (db.query(OIBiasTick)
+              .filter(OIBiasTick.index_key == index,
+                      OIBiasTick.trading_date == day)
+              .order_by(OIBiasTick.minute.asc()).all())
+    bars: list[dict] = []
+    for r in rows:
+        if r.score is None:
+            continue
+        sc = float(r.score)
+        sp = float(r.spot) if r.spot is not None else None
+        bars.append({
+            "minute": int(r.minute),
+            "score_open": sc, "score_close": sc,
+            "score_high": sc, "score_low": sc,
+            "spot": sp,
+            "spot_high": sp, "spot_low": sp,
+            "label": r.label,
+        })
+    return bars
+
+
+def _bar_at(bars: list[dict], minute: int) -> Optional[dict]:
+    for b in bars:
+        if b["minute"] == minute:
+            return b
+    return None
+
+
+def _open_trades(db, user_id: int, source: str = "paper",
+                 index: Optional[str] = None) -> list[ScalperTrade]:
+    q = (db.query(ScalperTrade)
+           .filter(ScalperTrade.user_id == user_id,
+                   ScalperTrade.source == source,
+                   ScalperTrade.state == "OPEN"))
+    if index:
+        q = q.filter(ScalperTrade.index_key == index)
+    return q.order_by(ScalperTrade.id.asc()).all()
+
+
+def _trades_today(db, user_id: int, index: str, day: date,
+                  source: str = "paper") -> list[ScalperTrade]:
+    return (db.query(ScalperTrade)
+              .filter(ScalperTrade.user_id == user_id,
+                      ScalperTrade.source == source,
+                      ScalperTrade.index_key == index,
+                      ScalperTrade.signal_date == day)
+              .all())
+
+
+def _record_skip(db, user_id: int, source: str, index: str, direction: Optional[str],
+                 day: date, minute: int, score: Optional[float], reason: str,
+                 detail: str, run_id: Optional[str] = None) -> None:
+    try:
+        db.add(ScalperSkippedSignal(
+            user_id=user_id, source=source, run_id=run_id, index_key=index,
+            direction=direction, signal_date=day, signal_minute=minute,
+            signal_score=score, reason=reason, detail=detail[:400]))
+        db.commit()
+    except Exception as exc:
+        db.rollback()
+        logger.debug("skip record failed: %s", exc)
+
+
+def _close_trade(db, t: ScalperTrade, exit_bar: dict, reason: str, icfg: dict,
+                 bars_after: list[dict], ambiguous: bool = False) -> None:
+    """Fill in the exit side of a trade and persist. Caller has verified it is OPEN."""
+    exit_spot = exit_bar.get("spot")
+    if exit_spot is None:
+        exit_spot = t.entry_spot
+    t.exit_minute = int(exit_bar["minute"])
+    t.exit_spot = float(exit_spot)
+    t.exit_score = float(exit_bar.get("score_close")) if exit_bar.get("score_close") is not None else None
+    t.exit_at = datetime.utcnow()
+    t.exit_reason = reason
+    p = SIG.pnl_points(t.direction, float(t.entry_spot), float(t.exit_spot),
+                       float(icfg.get("cost_points") or 0),
+                       float(icfg.get("slippage_points") or 0))
+    exc = SIG.excursions(t.direction, float(t.entry_spot), bars_after)
+    t.gross_points = p["gross"]
+    t.costs_points = p["costs"]
+    t.net_points = p["net"]
+    t.max_fav = exc["max_fav"]
+    t.max_adv = exc["max_adv"]
+    t.result = SIG.classify(t.net_points)
+    t.ambiguous = bool(ambiguous or t.ambiguous)
+    t.state = "CLOSED"
+    events = list(t.events or [])
+    events.append({"at": datetime.utcnow().isoformat(), "what": "exit",
+                   "reason": reason, "minute": t.exit_minute,
+                   "spot": t.exit_spot, "net": t.net_points})
+    t.events = events
+    db.commit()
+
+
+def _try_open(db, user_id: int, source: str, index: str, day: date,
+              sig: SIG.EntrySignal, icfg: dict, snapshot: dict,
+              run_id: Optional[str] = None) -> Optional[ScalperTrade]:
+    """Create a trade row. The DB's unique index prevents duplicates even under a race."""
+    entry_minute = sig.signal_minute + 1
+    t = ScalperTrade(
+        user_id=user_id, source=source, run_id=run_id,
+        index_key=index, direction=sig.direction, state="OPEN",
+        signal_date=day, signal_minute=sig.signal_minute,
+        signal_score=sig.signal_score, signal_spot=sig.signal_spot,
+        entry_minute=entry_minute, entry_spot=sig.signal_spot,
+        entry_at=datetime.utcnow(), config_snapshot=snapshot,
+        events=[{"at": datetime.utcnow().isoformat(), "what": "signal",
+                 "minute": sig.signal_minute, "score": sig.signal_score,
+                 "spot": sig.signal_spot, "direction": sig.direction,
+                 "confirm_from": sig.confirm_from}],
+    )
+    db.add(t)
+    try:
+        db.commit()
+        return t
+    except IntegrityError:
+        db.rollback()
+        return None
+
+
+def _snapshot(icfg: dict) -> dict:
+    """Freeze the exit rules at entry so later config edits never move an open trade."""
+    return {k: icfg.get(k) for k in (
+        "entry_score_long", "entry_score_short",
+        "exit_score_long", "exit_score_short",
+        "confirm_candles", "stop_loss", "target", "max_hold",
+        "cost_points", "slippage_points", "squareoff", "reversal_mode",
+    )}
+
+
+def process_minute(db, user_id: int, source: str, index: str, bars: list[dict],
+                   up_to_minute: int, now_dt: datetime, cfg: dict,
+                   run_id: Optional[str] = None,
+                   reversal_hint: Optional[str] = None) -> dict:
+    """Run one minute's logic for one index. Returns a short summary.
+
+    ``up_to_minute`` is the latest CLOSED minute to consider. In live paper that is
+    (now_minute - 1); in backtest the caller walks through every closed minute.
+    ``reversal_hint`` carries 'CE' or 'PE' when the caller just closed a trade with
+    exit_and_reverse set — the engine then evaluates that direction only, confirming
+    independently off the next closed candle.
+    """
+    icfg = CFG.index_cfg(cfg, index)
+    if not icfg.get("enabled"):
+        return {"index": index, "action": "disabled"}
+
+    # find the index of the up_to minute in bars
+    idx = next((i for i, b in enumerate(bars) if b["minute"] == up_to_minute), -1)
+    if idx < 0:
+        return {"index": index, "action": "no_bar", "minute": up_to_minute}
+
+    cur = bars[idx]
+    day = now_dt.date() if source == "paper" else bars[0].get("date", now_dt.date())
+    if isinstance(day, str):
+        try:
+            day = date.fromisoformat(day)
+        except Exception:
+            day = now_dt.date()
+
+    # ── MANAGE OPEN POSITIONS ─────────────────────────────────────────────
+    opens = _open_trades(db, user_id, source, index) if source == "paper" else \
+            [t for t in _open_trades(db, user_id, source) if t.index_key == index
+             and t.run_id == run_id]
+    closed_now: list[ScalperTrade] = []
+    for t in opens:
+        snap = t.config_snapshot or _snapshot(icfg)
+        # bars traversed since entry for excursions
+        traversed = [b for b in bars if b["minute"] > (t.entry_minute or 0)
+                     and b["minute"] <= cur["minute"]]
+        # mandatory EOD square-off wins over everything
+        if cur["minute"] >= int(snap.get("squareoff") or icfg["squareoff"]):
+            _close_trade(db, t, cur, "EOD", icfg, traversed)
+            closed_now.append(t)
+            continue
+        # SL / TGT off the index close recorded by the tape
+        hit = SIG.check_sl_tgt(t.direction, float(t.entry_spot), cur, icfg)
+        if hit["hit"]:
+            _close_trade(db, t, cur, hit["reason"], icfg, traversed,
+                         ambiguous=bool(hit.get("ambiguous")))
+            closed_now.append(t)
+            continue
+        # max hold
+        entry_day = (t.entry_at.date() if t.entry_at else day)
+        if SIG.hold_expired(int(t.entry_minute or 0), entry_day, cur["minute"], day,
+                            icfg.get("max_hold") or {}):
+            _close_trade(db, t, cur, "MAX_HOLD", icfg, traversed)
+            closed_now.append(t)
+            continue
+        # score-based reversal exit (only looks at CLOSED candles)
+        if SIG.should_exit_on_score(t.direction, float(cur["score_close"]), icfg):
+            _close_trade(db, t, cur, "SCORE", icfg, traversed)
+            closed_now.append(t)
+            continue
+
+    # ── ENTRY ─────────────────────────────────────────────────────────────
+    # Count limits off fresh signals (not counting earlier closes)
+    todays = _trades_today(db, user_id, index, day, source)
+    max_day = int(icfg.get("max_trades_per_day") or 2)
+    max_open = int(icfg.get("max_open_positions") or 1)
+    still_open = [x for x in todays if x.state == "OPEN"]
+
+    if not (icfg["entry_from"] <= cur["minute"] <= icfg["entry_cutoff"]):
+        return {"index": index, "action": "outside_window",
+                "closed": [t.id for t in closed_now]}
+    if len(todays) >= max_day:
+        return {"index": index, "action": "cap_hit", "trades_today": len(todays),
+                "closed": [t.id for t in closed_now]}
+    if len(still_open) >= max_open:
+        return {"index": index, "action": "open_position",
+                "closed": [t.id for t in closed_now]}
+
+    sig = SIG.detect_entry(bars, idx, icfg)
+    # In exit_and_reverse mode, if we just closed a trade this minute the caller may
+    # want the opposite side — but we still require an INDEPENDENT confirmation off
+    # the tape, as the master prompt insists.
+    if sig and reversal_hint and icfg.get("reversal_mode") == "exit_and_reverse":
+        if sig.direction != reversal_hint:
+            sig = None
+
+    if sig is None:
+        return {"index": index, "action": "no_signal",
+                "closed": [t.id for t in closed_now], "current_score": cur.get("score_close"),
+                "current_spot": cur.get("spot")}
+
+    # Duplicate guard off the DB: same (day, direction) already attempted?
+    dup = next((t for t in todays if t.direction == sig.direction), None)
+    if dup is not None:
+        _record_skip(db, user_id, source, index, sig.direction, day, sig.signal_minute,
+                     sig.signal_score, "DUPLICATE",
+                     f"a {sig.direction} trade for {day} already exists (id #{dup.id})",
+                     run_id=run_id)
+        return {"index": index, "action": "duplicate", "closed": [t.id for t in closed_now]}
+
+    t = _try_open(db, user_id, source, index, day, sig, icfg, _snapshot(icfg), run_id)
+    if t is None:
+        _record_skip(db, user_id, source, index, sig.direction, day, sig.signal_minute,
+                     sig.signal_score, "DUPLICATE",
+                     "DB unique index refused the entry (race)", run_id=run_id)
+        return {"index": index, "action": "duplicate", "closed": [t.id for t in closed_now]}
+    return {"index": index, "action": "opened", "trade_id": t.id,
+            "direction": sig.direction, "signal_minute": sig.signal_minute,
+            "score": sig.signal_score, "closed": [x.id for x in closed_now]}
+
+
+def check(db, user_id: int, broker=None) -> dict:
+    """Live paper tick — called once per minute per user from the background loop.
+
+    Rate-limited in memory: no more than one run per index per minute. A bias-tape row
+    is required; if none has arrived for this minute the index is simply skipped (the
+    OI Lab writes once per minute; we read what has been written).
+    """
+    cfg = CFG.load(db, user_id)
+    if not cfg.get("running"):
+        return {"ok": True, "paused": True}
+    now = _ist_now()
+    minute_now = now.hour * 60 + now.minute
+    day = now.date()
+    results: list[dict] = []
+    max_age = int(cfg.get("score_max_age_min") or 3)
+    for idx in CFG.INDICES:
+        icfg = CFG.index_cfg(cfg, idx)
+        if not icfg.get("enabled"):
+            continue
+        # one run per (user, index) per minute
+        key = (user_id, idx)
+        with _tick_lock:
+            if _last_minute.get(key) == minute_now:
+                continue
+            _last_minute[key] = minute_now
+        bars = _load_bars(db, idx, day)
+        if not bars:
+            results.append({"index": idx, "action": "no_tape"})
+            continue
+        # latest CLOSED minute = max minute < minute_now
+        closed = [b for b in bars if b["minute"] < minute_now]
+        if not closed:
+            results.append({"index": idx, "action": "forming"})
+            continue
+        last = closed[-1]
+        if minute_now - last["minute"] > max_age:
+            # score feed is stale; manage opens on the last bar but refuse new entries
+            # by advancing the cutoff — pass stale bar but skip entry via cap/hint trick
+            # the simplest clean path: process but mark stale, callers see it
+            results.append({"index": idx, "action": "stale",
+                            "last_minute": last["minute"], "now_minute": minute_now})
+            continue
+        results.append(process_minute(db, user_id, "paper", idx, bars,
+                                       last["minute"], now, cfg))
+    return {"ok": True, "paused": False, "minute": minute_now, "results": results}
+
+
+# ── read helpers for the UI ─────────────────────────────────────────────
+
+def today_snapshot(db, user_id: int) -> dict:
+    """Everything the dashboard needs in one shot.
+
+    Config, per-index latest score, live signal status, open positions, today's
+    realised and unrealised totals, and the last-check status.
+    """
+    cfg = CFG.load(db, user_id)
+    now = _ist_now()
+    minute_now = now.hour * 60 + now.minute
+    day = now.date()
+    scores = {}
+    statuses = {}
+    for idx in CFG.INDICES:
+        icfg = CFG.index_cfg(cfg, idx)
+        bars = _load_bars(db, idx, day)
+        if not bars:
+            scores[idx] = {"ok": False, "why": "no tape today"}
+            statuses[idx] = {"state": "WAITING", "detail": "no tape"}
+            continue
+        closed = [b for b in bars if b["minute"] < minute_now] or bars
+        last = closed[-1]
+        scores[idx] = {
+            "ok": True, "score": last["score_close"], "spot": last.get("spot"),
+            "minute": last["minute"], "time": CFG.hhmm(last["minute"]),
+            "age_min": minute_now - last["minute"],
+        }
+        state = "WAITING"
+        detail = ""
+        # Live status derived from most-recent closed bars.
+        n = int(icfg.get("confirm_candles") or 2)
+        window = closed[-n:] if len(closed) >= n else closed
+        if len(window) == n:
+            long_th = float(icfg["entry_score_long"])
+            short_th = float(icfg["entry_score_short"])
+            if all(b["score_close"] >= long_th for b in window):
+                state = "BULLISH SETUP"
+                detail = f"{n} candles at/above {long_th:+}"
+            elif all(b["score_close"] <= short_th for b in window):
+                state = "BEARISH SETUP"
+                detail = f"{n} candles at/below {short_th:+}"
+        # open positions override
+        opens = [t for t in _open_trades(db, user_id, "paper") if t.index_key == idx]
+        if opens:
+            o = opens[0]
+            state = "LONG ACTIVE" if o.direction == "CE" else "SHORT ACTIVE"
+            if (SIG.should_exit_on_score(o.direction, last["score_close"], icfg)
+                    or SIG.check_sl_tgt(o.direction, float(o.entry_spot), last, icfg)["hit"]):
+                state = "EXIT SIGNAL"
+            detail = (f"#{o.id} {o.direction} from {CFG.hhmm(o.entry_minute or 0)} "
+                      f"at {o.entry_spot:g}")
+        statuses[idx] = {"state": state, "detail": detail}
+
+    opens = _open_trades(db, user_id, "paper")
+    closed_today = (db.query(ScalperTrade)
+                      .filter(ScalperTrade.user_id == user_id,
+                              ScalperTrade.source == "paper",
+                              ScalperTrade.signal_date == day,
+                              ScalperTrade.state == "CLOSED").all())
+    realised = sum((t.net_points or 0) for t in closed_today)
+    unrealised = _unrealised_sum(opens, scores)
+    return {
+        "status": "ok",
+        "now": now.strftime("%H:%M:%S"),
+        "trading_date": day.isoformat(),
+        "config": cfg,
+        "scores": scores,
+        "signals": statuses,
+        "open_positions": [_serialize_trade(t, scores) for t in opens],
+        "today": {
+            "entries": len(closed_today) + len(opens),
+            "closed": len(closed_today),
+            "realised_points": round(realised, 2),
+            "unrealised_points": round(unrealised, 2),
+        },
+    }
+
+
+def _unrealised_sum(opens: list[ScalperTrade], scores: dict) -> float:
+    s = 0.0
+    for t in opens:
+        sc = scores.get(t.index_key) or {}
+        spot = sc.get("spot")
+        if spot is None or t.entry_spot is None:
+            continue
+        s += (spot - t.entry_spot) if t.direction == "CE" else (t.entry_spot - spot)
+    return s
+
+
+def _serialize_trade(t: ScalperTrade, scores: Optional[dict] = None) -> dict:
+    live_pnl = None
+    if scores is not None:
+        sc = scores.get(t.index_key) or {}
+        spot = sc.get("spot")
+        if spot is not None and t.entry_spot is not None and t.state == "OPEN":
+            live_pnl = ((spot - t.entry_spot) if t.direction == "CE"
+                        else (t.entry_spot - spot))
+    return {
+        "id": t.id,
+        "source": t.source,
+        "run_id": t.run_id,
+        "index": t.index_key,
+        "direction": t.direction,
+        "state": t.state,
+        "signal_date": t.signal_date.isoformat() if t.signal_date else None,
+        "signal_minute": t.signal_minute,
+        "signal_time": CFG.hhmm(t.signal_minute),
+        "signal_score": t.signal_score,
+        "signal_spot": t.signal_spot,
+        "entry_minute": t.entry_minute,
+        "entry_time": CFG.hhmm(t.entry_minute or 0),
+        "entry_spot": t.entry_spot,
+        "exit_minute": t.exit_minute,
+        "exit_time": CFG.hhmm(t.exit_minute) if t.exit_minute is not None else None,
+        "exit_spot": t.exit_spot,
+        "exit_score": t.exit_score,
+        "exit_reason": t.exit_reason,
+        "gross_points": t.gross_points,
+        "costs_points": t.costs_points,
+        "net_points": t.net_points,
+        "max_fav": t.max_fav,
+        "max_adv": t.max_adv,
+        "result": t.result,
+        "ambiguous": bool(t.ambiguous),
+        "live_pnl_points": round(live_pnl, 2) if live_pnl is not None else None,
+    }
+
+
+def ledger(db, user_id: int, source: str = "paper", run_id: Optional[str] = None,
+           day_from: Optional[str] = None, day_to: Optional[str] = None,
+           index: Optional[str] = None, limit: int = 2000) -> dict:
+    """The audit ledger in the exact column order the user asked for."""
+    q = (db.query(ScalperTrade)
+           .filter(ScalperTrade.user_id == user_id, ScalperTrade.source == source))
+    if run_id:
+        q = q.filter(ScalperTrade.run_id == run_id)
+    if index:
+        q = q.filter(ScalperTrade.index_key == index.upper())
+    if day_from:
+        q = q.filter(ScalperTrade.signal_date >= date.fromisoformat(day_from))
+    if day_to:
+        q = q.filter(ScalperTrade.signal_date <= date.fromisoformat(day_to))
+    rows = (q.order_by(ScalperTrade.signal_date.desc(),
+                       ScalperTrade.signal_minute.desc())
+              .limit(max(1, min(int(limit), 10000))).all())
+
+    def _r(t: ScalperTrade) -> dict:
+        return {
+            "Date": t.signal_date.isoformat() if t.signal_date else "",
+            "Sig": CFG.hhmm(t.signal_minute),
+            "Entry": CFG.hhmm(t.entry_minute or 0),
+            "Exit": CFG.hhmm(t.exit_minute) if t.exit_minute is not None else "",
+            "Dir": t.direction,
+            "Sc": round(float(t.signal_score), 1) if t.signal_score is not None else "",
+            "EntSpot": round(float(t.entry_spot), 2) if t.entry_spot is not None else "",
+            "IdxPnL": round(float(t.net_points), 2) if t.net_points is not None else "",
+            "MaxFav": round(float(t.max_fav), 2) if t.max_fav is not None else "",
+            "MaxAdv": round(float(t.max_adv), 2) if t.max_adv is not None else "",
+            "Result": t.result or ("OPEN" if t.state == "OPEN" else ""),
+            "_id": t.id, "_index": t.index_key,
+            "_state": t.state, "_source": t.source, "_run_id": t.run_id,
+            "_ambiguous": bool(t.ambiguous), "_exit_reason": t.exit_reason,
+        }
+
+    return {
+        "columns": ["Date", "Sig", "Entry", "Exit", "Dir", "Sc", "EntSpot",
+                    "IdxPnL", "MaxFav", "MaxAdv", "Result"],
+        "rows": [_r(t) for t in rows],
+        "count": len(rows),
+    }
+
+
+def analytics(db, user_id: int, source: str = "paper",
+              run_id: Optional[str] = None,
+              day_from: Optional[str] = None, day_to: Optional[str] = None,
+              index: Optional[str] = None) -> dict:
+    """Headline numbers, equity curve, drawdown, daily P&L and WIN/LOSS mix."""
+    q = (db.query(ScalperTrade)
+           .filter(ScalperTrade.user_id == user_id,
+                   ScalperTrade.source == source,
+                   ScalperTrade.state == "CLOSED"))
+    if run_id:
+        q = q.filter(ScalperTrade.run_id == run_id)
+    if index:
+        q = q.filter(ScalperTrade.index_key == index.upper())
+    if day_from:
+        q = q.filter(ScalperTrade.signal_date >= date.fromisoformat(day_from))
+    if day_to:
+        q = q.filter(ScalperTrade.signal_date <= date.fromisoformat(day_to))
+    rows = q.order_by(ScalperTrade.signal_date.asc(),
+                      ScalperTrade.signal_minute.asc()).all()
+    if not rows:
+        return {"count": 0, "summary": {}, "equity": [], "daily": [], "mix": {},
+                "by_index": {}, "by_dir": {}}
+
+    pnls = [float(t.net_points or 0) for t in rows]
+    gross = sum(float(t.gross_points or 0) for t in rows)
+    net = sum(pnls)
+    wins = [p for p in pnls if p > 0]
+    losses = [p for p in pnls if p < 0]
+    # equity curve (cumulative net)
+    cum = 0.0
+    equity = []
+    for t, p in zip(rows, pnls):
+        cum += p
+        equity.append({"i": len(equity) + 1, "date": t.signal_date.isoformat(),
+                       "exit_minute": t.exit_minute, "net": round(p, 2),
+                       "cum": round(cum, 2), "index": t.index_key,
+                       "dir": t.direction, "id": t.id})
+    # drawdown
+    peak = 0.0
+    dd_series = []
+    max_dd = 0.0
+    for e in equity:
+        peak = max(peak, e["cum"])
+        d = e["cum"] - peak
+        dd_series.append({"i": e["i"], "date": e["date"], "dd": round(d, 2)})
+        max_dd = min(max_dd, d)
+    # daily P&L
+    daily_map: dict[str, dict] = {}
+    for t, p in zip(rows, pnls):
+        d = t.signal_date.isoformat()
+        daily_map.setdefault(d, {"date": d, "trades": 0, "net": 0.0, "wins": 0, "losses": 0})
+        bucket = daily_map[d]
+        bucket["trades"] += 1
+        bucket["net"] += p
+        if p > 0:
+            bucket["wins"] += 1
+        elif p < 0:
+            bucket["losses"] += 1
+    daily = sorted(({"date": d, "trades": v["trades"], "net": round(v["net"], 2),
+                     "wins": v["wins"], "losses": v["losses"]}
+                    for d, v in daily_map.items()), key=lambda r: r["date"])
+    # breakdown
+    by_index = _group_stats(rows, lambda t: t.index_key)
+    by_dir = _group_stats(rows, lambda t: t.direction)
+    # holding time
+    hold_minutes = []
+    for t in rows:
+        if t.entry_minute is not None and t.exit_minute is not None:
+            hold_minutes.append(max(0, t.exit_minute - t.entry_minute))
+    avg_hold = sum(hold_minutes) / len(hold_minutes) if hold_minutes else 0
+    streaks = _streaks(pnls)
+    summary = {
+        "trades": len(rows),
+        "wins": len(wins),
+        "losses": len(losses),
+        "win_rate": round(100.0 * len(wins) / len(rows), 1) if rows else 0.0,
+        "net_points": round(net, 2),
+        "gross_points": round(gross, 2),
+        "avg_win": round(sum(wins) / len(wins), 2) if wins else 0.0,
+        "avg_loss": round(sum(losses) / len(losses), 2) if losses else 0.0,
+        "profit_factor": (round(sum(wins) / -sum(losses), 2)
+                          if losses and sum(losses) < 0 else None),
+        "max_drawdown": round(max_dd, 2),
+        "avg_holding_min": round(avg_hold, 1),
+        "best_trade": round(max(pnls), 2),
+        "worst_trade": round(min(pnls), 2),
+        "longest_win_streak": streaks["win"],
+        "longest_loss_streak": streaks["loss"],
+    }
+    mix = {"WIN": len(wins), "LOSS": len(losses),
+           "BREAKEVEN": sum(1 for p in pnls if abs(p) < 1e-6)}
+    return {"count": len(rows), "summary": summary, "equity": equity,
+            "drawdown": dd_series, "daily": daily, "mix": mix,
+            "by_index": by_index, "by_dir": by_dir}
+
+
+def _group_stats(rows, keyfn):
+    grouped: dict[str, list[float]] = {}
+    for t in rows:
+        k = keyfn(t)
+        grouped.setdefault(k, []).append(float(t.net_points or 0))
+    out = {}
+    for k, pnls in grouped.items():
+        wins = [p for p in pnls if p > 0]
+        out[k] = {
+            "trades": len(pnls),
+            "net": round(sum(pnls), 2),
+            "win_rate": round(100.0 * len(wins) / len(pnls), 1) if pnls else 0.0,
+            "avg": round(sum(pnls) / len(pnls), 2) if pnls else 0.0,
+        }
+    return out
+
+
+def _streaks(pnls: list[float]) -> dict:
+    best_w = cur_w = best_l = cur_l = 0
+    for p in pnls:
+        if p > 0:
+            cur_w += 1
+            cur_l = 0
+            best_w = max(best_w, cur_w)
+        elif p < 0:
+            cur_l += 1
+            cur_w = 0
+            best_l = max(best_l, cur_l)
+        else:
+            cur_w = cur_l = 0
+    return {"win": best_w, "loss": best_l}
+
+
+def rejected_signals(db, user_id: int, source: str = "paper",
+                     run_id: Optional[str] = None,
+                     limit: int = 500) -> list[dict]:
+    q = (db.query(ScalperSkippedSignal)
+           .filter(ScalperSkippedSignal.user_id == user_id,
+                   ScalperSkippedSignal.source == source))
+    if run_id:
+        q = q.filter(ScalperSkippedSignal.run_id == run_id)
+    rows = (q.order_by(ScalperSkippedSignal.created_at.desc())
+              .limit(max(1, min(int(limit), 2000))).all())
+    return [{"id": r.id, "index": r.index_key, "direction": r.direction,
+             "date": r.signal_date.isoformat() if r.signal_date else None,
+             "minute": r.signal_minute, "time": CFG.hhmm(r.signal_minute),
+             "score": r.signal_score, "reason": r.reason, "detail": r.detail}
+            for r in rows]
+
+
+def delete_trades(db, user_id: int, source: str,
+                  run_id: Optional[str] = None) -> dict:
+    """Delete a user's trades (paper or a specific backtest run). Explicit UI action only."""
+    q = (db.query(ScalperTrade)
+           .filter(ScalperTrade.user_id == user_id, ScalperTrade.source == source))
+    sq = (db.query(ScalperSkippedSignal)
+            .filter(ScalperSkippedSignal.user_id == user_id,
+                    ScalperSkippedSignal.source == source))
+    if run_id:
+        q = q.filter(ScalperTrade.run_id == run_id)
+        sq = sq.filter(ScalperSkippedSignal.run_id == run_id)
+    deleted = q.delete(synchronize_session=False)
+    sq.delete(synchronize_session=False)
+    db.commit()
+    return {"deleted": int(deleted)}
+
+
+# singleton the server imports for the background loop
+class _Engine:
+    def check(self, db, user_id: int, broker=None) -> dict:
+        try:
+            return check(db, user_id, broker)
+        except Exception as exc:
+            logger.error("scalper check failed for user %s: %s", user_id, exc)
+            try:
+                db.rollback()
+            except Exception:
+                pass
+            return {"ok": False, "error": str(exc)[:200]}
+
+
+ENGINE = _Engine()
