@@ -42,6 +42,16 @@ const toCrore = (n) => {
   if (a >= 1e5) return `${sign}${(a / 1e5).toFixed(2)} L`;
   return `${sign}${a.toLocaleString('en-IN')}`;
 };
+// Compact axis label — short, no decimals, never wraps onto two lines.
+const toCroreShort = (n) => {
+  if (!isNum(n)) return '';
+  const a = Math.abs(Number(n));
+  if (a === 0) return '0';
+  if (a >= 1e7) return `${(a / 1e7).toFixed(1)}Cr`;
+  if (a >= 1e5) return `${Math.round(a / 1e5)}L`;
+  if (a >= 1e3) return `${Math.round(a / 1e3)}K`;
+  return `${Math.round(a)}`;
+};
 const pctStr = (n, d = 1) => (!isNum(n) ? '—' : `${n > 0 ? '+' : ''}${fmtNum(n, d)}%`);
 
 // read nested: snap.rows[i].ce / .pe each carry { oi, oi_chg, oi_since_open, ltp, iv, delta, theta, volume, buildup }
@@ -436,6 +446,53 @@ function Stat2({ label, value, sub }) {
 
 /* ── OI Distribution ──────────────────────────────────────────────── */
 
+/** Custom tooltip for the OI Distribution bar chart. Forces high-contrast,
+ * large-font text — Recharts' default per-line color is the bar's fill, which
+ * blends into the background. Here every pixel of text is explicitly coloured
+ * and sized so the numbers are impossible to miss, in every theme. */
+function OITooltip({ active, payload, label }) {
+  if (!active || !payload || !payload.length) return null;
+  // The two series come in as 'ce' (positive) and 'pe_neg' (negative). Convert back.
+  const row = payload[0]?.payload || {};
+  const ce = Number(row.ce || 0);
+  const pe = Number(row.pe || 0);
+  const total = ce + pe;
+  const pcr = ce > 0 ? pe / ce : null;
+  return (
+    <div
+      style={{
+        background: 'var(--chart-tooltip, #0b1220)',
+        border: '2px solid var(--chart-grid, #334155)',
+        borderRadius: 10,
+        padding: '10px 14px',
+        minWidth: 180,
+        boxShadow: '0 10px 30px rgba(0,0,0,0.5)',
+        color: 'var(--chart-tooltip-text, #f1f5f9)',
+        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+        fontSize: 13,
+      }}
+    >
+      <div style={{ fontSize: 14, fontWeight: 800, marginBottom: 6,
+                    color: 'var(--chart-tooltip-text, #f1f5f9)', letterSpacing: 0.3 }}>
+        Strike {fmtInt(label)}
+      </div>
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr auto', rowGap: 4, columnGap: 14 }}>
+        <span style={{ color: '#ffb088', fontWeight: 700 }}>● CE OI</span>
+        <span style={{ color: '#ffe3d1', fontWeight: 800 }}>{toCrore(ce)}</span>
+        <span style={{ color: '#7ee6b7', fontWeight: 700 }}>● PE OI</span>
+        <span style={{ color: '#d1fbe5', fontWeight: 800 }}>{toCrore(pe)}</span>
+        <span style={{ color: 'rgba(241,245,249,0.6)' }}>Total</span>
+        <span style={{ color: 'var(--chart-tooltip-text, #f1f5f9)', fontWeight: 700 }}>{toCrore(total)}</span>
+        <span style={{ color: 'rgba(241,245,249,0.6)' }}>PCR</span>
+        <span style={{ color: pcr == null ? 'rgba(241,245,249,0.6)' : (pcr >= 1 ? '#7ee6b7' : '#ffb088'),
+                       fontWeight: 700 }}>
+          {pcr == null ? '—' : fmtNum(pcr, 2)}
+        </span>
+      </div>
+    </div>
+  );
+}
+
 function OIDistribution({ snap, onStrike }) {
   const rows = snap?.rows || [];
   const spot = snap?.spot;
@@ -481,22 +538,15 @@ function OIDistribution({ snap, onStrike }) {
       </div>
       <div style={{ width: '100%', height: 300 }}>
         <ResponsiveContainer>
-          <BarChart data={data} margin={{ top: 24, right: 12, left: 12, bottom: 8 }}
+          <BarChart data={data} margin={{ top: 28, right: 14, left: 8, bottom: 8 }}
             onClick={(e) => { if (e?.activeLabel != null) onStrike?.(Number(e.activeLabel)); }}>
             <CartesianGrid stroke="var(--chart-grid, #232f43)" strokeDasharray="3 3" />
-            <XAxis dataKey="strike" tick={{ fontSize: 11, fill: 'var(--chart-axis, #9ca3af)' }}
+            <XAxis dataKey="strike" tick={{ fontSize: 11, fill: 'var(--chart-axis, #9ca3af)', fontWeight: 600 }}
               tickMargin={6} />
-            <YAxis tick={{ fontSize: 11, fill: 'var(--chart-axis, #9ca3af)' }}
-              width={56}
-              tickFormatter={(v) => toCrore(Math.abs(v))} />
-            <Tooltip
-              contentStyle={{ background: 'var(--chart-tooltip, #0b1220)',
-                              border: '1px solid var(--chart-grid, #232f43)',
-                              borderRadius: 8, fontSize: 12, padding: '8px 10px',
-                              color: 'var(--chart-tooltip-text, #e5e7eb)' }}
-              labelStyle={{ color: 'var(--chart-tooltip-text, #e5e7eb)', fontWeight: 700, marginBottom: 4 }}
-              formatter={(v, n) => [toCrore(Math.abs(v)), n === 'ce' ? 'CE OI' : 'PE OI']}
-              labelFormatter={(l) => `Strike ${fmtInt(l)}`} />
+            <YAxis tick={{ fontSize: 11, fill: 'var(--chart-axis, #9ca3af)', fontWeight: 600 }}
+              width={44}
+              tickFormatter={(v) => toCroreShort(v)} />
+            <Tooltip content={<OITooltip />} cursor={{ fill: 'rgba(148,163,184,0.10)' }} />
             <ReferenceLine y={0} stroke="var(--chart-axis, #6b7280)" />
             {isNum(spotStrike) && (
               <ReferenceLine x={spotStrike} stroke="#3987e5" strokeDasharray="4 3"
