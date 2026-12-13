@@ -1,23 +1,22 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useAuth } from '../AuthContext';
 import { useToast } from '../ToastContext';
 import {
-  Lock, User, Eye, EyeOff, Loader2, ArrowRight, Mail, UserPlus, X,
-  TrendingUp, TrendingDown, Bot, FlaskConical, LineChart, ShieldCheck, Target, Activity, Sparkles,
+  Lock, User, Eye, EyeOff, Loader2, ArrowRight, Mail, UserPlus,
+  TrendingUp, TrendingDown, ShieldCheck, Activity, LineChart, Zap, BarChart3, CircleDot,
 } from 'lucide-react';
 import { LogoIcon } from '../components/QuantFluxLogo';
 
 /**
- * Login — modern, 3D-styled, theme-proof entry page.
- *
- * All handlers (login / register / forgot / reset) and state preserved exactly.
- * Only the visual layout changed. Wrapped in ``.login-force-dark`` so the page
- * always looks premium dark regardless of the user's saved theme.
+ * Login — professional trading-terminal landing. Live candle simulator on the left,
+ * glass sign-in card in the centre, live index ticker + bull/bear sentiment on the
+ * right. No emojis, no decorations unrelated to markets. Every handler, every API
+ * call and every form field is preserved verbatim from the previous version.
  */
 export default function Login() {
   const { login } = useAuth();
   const toast = useToast();
-  const [mode, setMode] = useState('login'); // 'login' | 'register' | 'forgot' | 'reset'
+  const [mode, setMode] = useState('login');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [email, setEmail] = useState('');
@@ -27,7 +26,6 @@ export default function Login() {
   const [resetToken, setResetToken] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
-  const [showJanmashtami, setShowJanmashtami] = useState(false);
 
   const handleLogin = async (e) => {
     e.preventDefault();
@@ -35,8 +33,7 @@ export default function Login() {
     setLoading(true);
     try {
       const res = await fetch('/api/auth/app-login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ username, password }),
       });
       const data = await res.json();
@@ -56,8 +53,7 @@ export default function Login() {
     setLoading(true);
     try {
       const res = await fetch('/api/auth/register', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ username, password, email, full_name: fullName }),
       });
       const data = await res.json();
@@ -77,8 +73,7 @@ export default function Login() {
     setLoading(true);
     try {
       const res = await fetch('/api/auth/forgot-password', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ username, email }),
       });
       const data = await res.json();
@@ -98,8 +93,7 @@ export default function Login() {
     setLoading(true);
     try {
       const res = await fetch('/api/auth/reset-password', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ token: resetToken, new_password: newPassword }),
       });
       const data = await res.json();
@@ -114,43 +108,44 @@ export default function Login() {
 
   return (
     <div className="login-force-dark min-h-screen w-full relative overflow-hidden"
-         style={{ background: 'radial-gradient(1200px 800px at 20% 15%, #141033 0%, #0a0215 55%, #050007 100%)' }}>
-      {/* 3D depth background: candle silhouettes + neon rails + floating glyphs */}
-      <Candlestick3DBackground />
-      <FloatingAmbient />
-      <NeonRails />
+         style={{ background: 'radial-gradient(1400px 900px at 10% 10%, #0b1230 0%, #050816 55%, #02040c 100%)' }}>
+      {/* Ambient grid + glows — deliberately subtle so the chart & panels read clean */}
+      <AmbientBackdrop />
 
-      <div className="relative z-10 min-h-screen grid grid-cols-1 xl:grid-cols-[1.1fr_minmax(0,460px)_300px] gap-6 lg:gap-10 px-5 py-6 lg:px-10 lg:py-10">
+      <div className="relative z-10 min-h-screen grid grid-cols-1 lg:grid-cols-[minmax(0,1.3fr)_minmax(0,460px)_minmax(0,320px)] gap-6 lg:gap-8 px-5 py-6 lg:px-8 lg:py-8">
 
-        {/* ── LEFT: brand showcase ─────────────────────────────────────── */}
-        <div className="hidden lg:flex flex-col justify-center gap-6 xl:gap-8">
-          <JaiShriHeader onJanmashtami={() => setShowJanmashtami(true)} />
-          <BrandHero />
-          <FeatureChips />
-          <BullBearBadge />
-        </div>
+        {/* ── LEFT — Brand + live candle simulator ────────────────────── */}
+        <aside className="hidden lg:flex flex-col min-h-0 gap-6">
+          <BrandHeader />
+          <div className="flex-1 min-h-0">
+            <CandleSimulator />
+          </div>
+          <KeyStats />
+        </aside>
 
-        {/* ── CENTER: glass login card ────────────────────────────────── */}
-        <div className="flex items-center justify-center">
+        {/* ── CENTER — Glass login card ───────────────────────────────── */}
+        <main className="flex items-center justify-center">
           <div className="w-full max-w-md relative">
-            {/* a soft neon halo behind the card */}
-            <div className="absolute -inset-4 rounded-[26px] blur-2xl opacity-50 pointer-events-none"
-                 style={{ background: 'conic-gradient(from 180deg at 50% 50%, #8b5cf6, #22d3ee, #ec4899, #8b5cf6)' }} />
+            {/* soft neon halo */}
+            <div className="absolute -inset-4 rounded-[26px] blur-2xl opacity-40 pointer-events-none"
+                 style={{ background: 'conic-gradient(from 180deg at 50% 50%, #2563eb, #22d3ee, #8b5cf6, #2563eb)' }} />
             <div className="glass-card relative p-6 overflow-hidden">
-              {/* brand mini-logo inside the card for context */}
-              <div className="flex items-center justify-center gap-2.5 mb-5">
-                <LogoIcon size={38} className="drop-shadow-[0_0_14px_rgba(139,92,246,0.55)]" />
+              <div className="lg:hidden mb-5">
+                <BrandHeader compact />
+              </div>
+
+              <div className="flex items-center gap-2.5 mb-5">
+                <LogoIcon size={36} className="drop-shadow-[0_0_14px_rgba(59,130,246,0.55)]" />
                 <div className="text-left leading-tight">
-                  <div className="text-2xl font-extrabold tracking-tight"
-                       style={{ background: 'linear-gradient(90deg,#60a5fa,#a78bfa 55%,#f472b6)',
+                  <div className="text-xl font-extrabold tracking-tight"
+                       style={{ background: 'linear-gradient(90deg,#60a5fa,#22d3ee 55%,#a78bfa)',
                                 WebkitBackgroundClip: 'text', backgroundClip: 'text', color: 'transparent' }}>
-                    QuantFlux
+                    Sign in to QuantFlux
                   </div>
                   <div className="text-[10.5px] tracking-[0.18em] uppercase text-gray-400">Automated Market Trading</div>
                 </div>
               </div>
 
-              {/* mode tabs */}
               {(mode === 'login' || mode === 'register') && (
                 <div className="flex rounded-full bg-[rgba(255,255,255,0.05)] border border-[rgba(255,255,255,0.08)] p-1 mb-5">
                   <PillTab active={isLogin} onClick={() => setMode('login')} label="Sign In" />
@@ -161,21 +156,16 @@ export default function Login() {
               {mode === 'forgot' && (
                 <div className="mb-5">
                   <h2 className="text-lg font-semibold text-white">Forgot Password</h2>
-                  <p className="text-xs text-gray-500 mt-1">
-                    Enter your username and registered email to verify your identity.
-                  </p>
+                  <p className="text-xs text-gray-500 mt-1">Enter your username and registered email to verify your identity.</p>
                 </div>
               )}
               {mode === 'reset' && (
                 <div className="mb-5">
                   <h2 className="text-lg font-semibold text-white">Set New Password</h2>
-                  <p className="text-xs text-gray-500 mt-1">
-                    Choose a new password (min 6 characters).
-                  </p>
+                  <p className="text-xs text-gray-500 mt-1">Choose a new password (min 6 characters).</p>
                 </div>
               )}
 
-              {/* LOGIN / REGISTER FORM */}
               {(mode === 'login' || mode === 'register') && (
                 <form onSubmit={isLogin ? handleLogin : handleRegister} className="space-y-3.5">
                   {!isLogin && (
@@ -191,7 +181,7 @@ export default function Login() {
                         className="input-field glass-input w-full pl-10" />
                     </Field>
                   )}
-                  <Field icon={<User className="w-4 h-4" />} label={isLogin ? 'Username' : 'Username'}>
+                  <Field icon={<User className="w-4 h-4" />} label="Username">
                     <input type="text" value={username} onChange={(e) => setUsername(e.target.value)}
                       placeholder={isLogin ? 'Enter username or email' : 'Choose a username'}
                       autoComplete="username" autoFocus
@@ -208,7 +198,6 @@ export default function Login() {
                       autoComplete={isLogin ? 'current-password' : 'new-password'}
                       className="input-field glass-input w-full pl-10 pr-10" />
                   </Field>
-
                   {isLogin && (
                     <div className="flex justify-end -mt-1">
                       <button type="button" onClick={() => setMode('forgot')}
@@ -224,14 +213,12 @@ export default function Login() {
                       </p>
                     </div>
                   )}
-
                   <SubmitButton loading={loading}
                     disabled={!username || !password || (!isLogin && !email)}
                     label={isLogin ? 'Sign In' : 'Create Account'} />
                 </form>
               )}
 
-              {/* FORGOT */}
               {mode === 'forgot' && (
                 <form onSubmit={handleForgot} className="space-y-3.5">
                   <Field icon={<User className="w-4 h-4" />} label="Username">
@@ -244,8 +231,7 @@ export default function Login() {
                       placeholder="you@example.com" required
                       className="input-field glass-input w-full pl-10" />
                   </Field>
-                  <SubmitButton loading={loading}
-                    disabled={!username || !email} label="Verify Identity" />
+                  <SubmitButton loading={loading} disabled={!username || !email} label="Verify Identity" />
                   <button type="button" onClick={() => setMode('login')}
                     className="w-full text-xs text-gray-400 hover:text-white transition">
                     ← Back to Sign In
@@ -253,7 +239,6 @@ export default function Login() {
                 </form>
               )}
 
-              {/* RESET */}
               {mode === 'reset' && (
                 <form onSubmit={handleReset} className="space-y-3.5">
                   <Field icon={<Lock className="w-4 h-4" />} label="New Password" right={
@@ -272,55 +257,40 @@ export default function Login() {
                       placeholder="Re-enter password" autoComplete="new-password"
                       className="input-field glass-input w-full pl-10" />
                   </Field>
-                  <SubmitButton loading={loading}
-                    disabled={!newPassword || !confirmPassword} label="Reset Password" />
+                  <SubmitButton loading={loading} disabled={!newPassword || !confirmPassword} label="Reset Password" />
                 </form>
               )}
 
-              <div className="mt-5 text-center text-[11px] text-gray-500 flex items-center justify-center gap-1.5">
+              <div className="mt-5 pt-4 border-t border-white/5 text-center text-[11px] text-gray-500 flex items-center justify-center gap-1.5">
                 <ShieldCheck className="w-3 h-3 text-emerald-400" />
                 Secure session · Multi-user trading platform
               </div>
             </div>
           </div>
-        </div>
+        </main>
 
-        {/* ── RIGHT: live indices ticker ──────────────────────────────── */}
-        <div className="hidden xl:flex flex-col justify-center">
+        {/* ── RIGHT — Live indices + bull/bear sentiment ──────────────── */}
+        <aside className="hidden lg:flex flex-col gap-4">
           <LiveIndicesTicker />
-        </div>
+          <BullBearSentiment />
+        </aside>
 
       </div>
-
-      {/* Janmashtami modal preserved verbatim */}
-      {showJanmashtami && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
-             onClick={() => setShowJanmashtami(false)}>
-          <div className="relative w-full max-w-[420px] h-[88vh] rounded-2xl overflow-hidden border border-amber-400/30 shadow-2xl shadow-amber-500/10 bg-white"
-               onClick={(e) => e.stopPropagation()}>
-            <button type="button" onClick={() => setShowJanmashtami(false)} aria-label="Close greeting"
-                    className="absolute top-2 right-2 z-10 p-1.5 rounded-full bg-black/50 text-white/80 hover:bg-black/70 hover:text-white transition-colors">
-              <X className="w-4 h-4" />
-            </button>
-            <iframe src="/happy-janmashtami.html" title="Happy Janmashtami" className="w-full h-full border-0" />
-          </div>
-        </div>
-      )}
     </div>
   );
 }
 
 /* ─────────────────────────────────────────────────────────────────────── */
-/*                             Helper components                           */
+/*                          Shared form primitives                          */
 /* ─────────────────────────────────────────────────────────────────────── */
 
 function PillTab({ active, onClick, label }) {
   return (
     <button type="button" onClick={onClick}
       className={`flex-1 py-2 text-sm font-semibold rounded-full transition-all ${active
-        ? 'text-white shadow-[0_6px_20px_rgba(139,92,246,0.45)]'
+        ? 'text-white shadow-[0_6px_20px_rgba(37,99,235,0.45)]'
         : 'text-gray-400 hover:text-white'}`}
-      style={active ? { background: 'linear-gradient(90deg,#3b82f6,#8b5cf6)' } : {}}>
+      style={active ? { background: 'linear-gradient(90deg,#2563eb,#22d3ee)' } : {}}>
       {label}
     </button>
   );
@@ -329,7 +299,7 @@ function PillTab({ active, onClick, label }) {
 function Field({ icon, label, children, right }) {
   return (
     <div className="space-y-1.5">
-      <label className="block text-[11.5px] font-medium text-gray-300 uppercase tracking-wider">{label}</label>
+      <label className="block text-[10.5px] font-semibold text-gray-400 uppercase tracking-[0.15em]">{label}</label>
       <div className="relative">
         <span className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400">{icon}</span>
         {children}
@@ -342,130 +312,325 @@ function Field({ icon, label, children, right }) {
 function SubmitButton({ loading, disabled, label }) {
   return (
     <button type="submit" disabled={loading || disabled}
-      className="relative w-full btn-primary glass-btn-primary rounded-full flex items-center justify-center gap-2 py-3 text-sm font-bold uppercase tracking-wider disabled:opacity-50 disabled:cursor-not-allowed overflow-hidden group">
+      className="relative w-full btn-primary glass-btn-primary rounded-lg flex items-center justify-center gap-2 py-3 text-sm font-bold uppercase tracking-wider disabled:opacity-50 disabled:cursor-not-allowed overflow-hidden group">
       <span className="relative z-10 flex items-center gap-2">
         {loading ? <Loader2 className="w-4 h-4 animate-spin" />
           : <>{label}<ArrowRight className="w-4 h-4 transition-transform group-hover:translate-x-0.5" /></>}
       </span>
-      {/* sweep shine on hover */}
       <span className="absolute inset-0 -translate-x-full group-hover:translate-x-full transition-transform duration-700 ease-out"
             style={{ background: 'linear-gradient(90deg, transparent, rgba(255,255,255,0.18), transparent)' }} />
     </button>
   );
 }
 
-function JaiShriHeader({ onJanmashtami }) {
-  return (
-    <div className="text-center">
-      <div className="flex items-center justify-center gap-3 mb-3">
-        <span className="h-px w-14 bg-gradient-to-r from-transparent to-amber-400/50" />
-        <span className="text-amber-300/80 text-sm">✦</span>
-        <span className="h-px w-14 bg-gradient-to-l from-transparent to-amber-400/50" />
-      </div>
-      <p className="text-2xl font-semibold tracking-wide qf-shimmer-text"
-         style={{ background: 'linear-gradient(90deg, #fde68a, #fff7ed, #fcd34d, #fff, #fcd34d, #fde68a)',
-                  WebkitBackgroundClip: 'text', backgroundClip: 'text', color: 'transparent',
-                  backgroundSize: '220% 100%', filter: 'drop-shadow(0 0 14px rgba(251,191,36,0.35))' }}>
-        Jai Shri Radhe Govinda
-      </p>
-      <div className="flex items-center justify-center gap-3 mt-3">
-        <span className="h-px w-14 bg-gradient-to-r from-transparent to-amber-400/50" />
-        <span className="text-amber-300/80 text-sm">✦</span>
-        <span className="h-px w-14 bg-gradient-to-l from-transparent to-amber-400/50" />
-      </div>
-      <button type="button" onClick={onJanmashtami}
-        className="inline-flex items-center gap-2 mt-4 px-4 py-1.5 rounded-full border border-amber-400/30 bg-amber-400/10 text-amber-200 text-sm font-medium hover:bg-amber-400/20 hover:text-amber-100 transition-colors">
-        <Sparkles className="w-3.5 h-3.5" />Happy Janmashtami
-      </button>
-    </div>
-  );
-}
+/* ─────────────────────────────────────────────────────────────────────── */
+/*                               Panels                                     */
+/* ─────────────────────────────────────────────────────────────────────── */
 
-function BrandHero() {
+function BrandHeader({ compact = false }) {
   return (
-    <div className="text-center">
-      <div className="flex items-center justify-center gap-3 mb-2">
-        <LogoIcon size={56} className="drop-shadow-[0_0_28px_rgba(139,92,246,0.5)]" />
-        <div className="text-6xl xl:text-7xl font-black tracking-tight"
-             style={{ background: 'linear-gradient(90deg,#60a5fa 0%,#a78bfa 45%,#f472b6 100%)',
-                      WebkitBackgroundClip: 'text', backgroundClip: 'text', color: 'transparent',
-                      filter: 'drop-shadow(0 6px 24px rgba(139,92,246,0.35))' }}>
-          QuantFlux
+    <div className={compact ? 'text-center' : ''}>
+      <div className={`flex items-center ${compact ? 'justify-center' : ''} gap-3`}>
+        <LogoIcon size={compact ? 42 : 52} className="drop-shadow-[0_0_24px_rgba(59,130,246,0.45)]" />
+        <div className="leading-tight">
+          <div className={`${compact ? 'text-3xl' : 'text-5xl xl:text-6xl'} font-black tracking-tight`}
+               style={{ background: 'linear-gradient(90deg,#60a5fa 0%,#22d3ee 55%,#a78bfa 100%)',
+                        WebkitBackgroundClip: 'text', backgroundClip: 'text', color: 'transparent',
+                        filter: 'drop-shadow(0 6px 20px rgba(59,130,246,0.35))' }}>
+            QuantFlux
+          </div>
+          <div className={`${compact ? 'text-[10px]' : 'text-[11px] xl:text-[12px]'} uppercase tracking-[0.2em] text-gray-400 mt-0.5`}>
+            Automated Market Trading Platform
+          </div>
         </div>
       </div>
-      <p className="text-sm xl:text-base text-gray-400 tracking-wide">
-        Automated Market Trading Platform
-      </p>
+      {!compact && (
+        <p className="text-sm text-gray-400 mt-3 max-w-lg leading-relaxed">
+          Multi-user automated strategies on NIFTY, BANKNIFTY and SENSEX — option-chain insight,
+          live risk fences, deep backtesting and paper-trading engines on one terminal.
+        </p>
+      )}
     </div>
   );
 }
 
-function FeatureChips() {
-  const chips = [
-    { icon: Bot,          label: 'Auto Trade' },
-    { icon: FlaskConical, label: 'Backtest' },
-    { icon: Target,       label: 'Strategy Lab' },
-    { icon: LineChart,    label: 'Analytics' },
-    { icon: ShieldCheck,  label: 'Risk Control' },
+function KeyStats() {
+  const stats = [
+    { label: 'Instruments',   value: 'NIFTY · BNF · SENSEX', icon: BarChart3 },
+    { label: 'Engines',       value: '12 live strategies',   icon: Zap },
+    { label: 'Backtest span', value: '3 yrs · 1-min OHLC',   icon: LineChart },
+    { label: 'Risk fence',    value: 'per-account cap',      icon: ShieldCheck },
   ];
   return (
-    <div className="flex flex-wrap items-center justify-center gap-2.5">
-      {chips.map(({ icon: Icon, label }) => (
+    <div className="grid grid-cols-2 xl:grid-cols-4 gap-2.5">
+      {stats.map(({ label, value, icon: Icon }) => (
         <div key={label}
-          className="group flex flex-col items-center gap-1.5 px-3.5 py-2.5 rounded-xl
-                     bg-[rgba(255,255,255,0.04)] border border-[rgba(255,255,255,0.08)]
-                     backdrop-blur-md hover:bg-[rgba(255,255,255,0.08)] hover:border-[rgba(139,92,246,0.5)]
-                     hover:shadow-[0_0_20px_rgba(139,92,246,0.25)] transition">
-          <span className="w-8 h-8 rounded-lg flex items-center justify-center bg-gradient-to-br from-brand-500/20 to-purple-500/20 border border-white/10">
-            <Icon className="w-4 h-4 text-brand-300 group-hover:text-white transition" />
-          </span>
-          <span className="text-[11px] text-gray-300 font-medium">{label}</span>
+          className="rounded-xl px-3 py-2.5 bg-[rgba(255,255,255,0.04)] border border-[rgba(255,255,255,0.08)] backdrop-blur-md">
+          <div className="flex items-center gap-2 text-brand-300">
+            <Icon className="w-3.5 h-3.5" />
+            <span className="text-[9.5px] uppercase tracking-[0.18em] text-gray-400 font-semibold">{label}</span>
+          </div>
+          <div className="text-[12.5px] font-bold text-white mt-1">{value}</div>
         </div>
       ))}
     </div>
   );
 }
 
-function BullBearBadge() {
+/* ─────────────────────────────────────────────────────────────────────── */
+/*                 LIVE CANDLE SIMULATOR — the hero element                 */
+/* ─────────────────────────────────────────────────────────────────────── */
+
+const CANDLE_COUNT = 56;         // visible candles
+const TICK_MS = 120;             // sub-candle tick for live wick movement
+const CANDLE_MS = 1400;          // how often a new candle opens
+const START_PRICE = 25920;       // NIFTY-like
+
+function CandleSimulator() {
+  // Seed with 56 candles that already exist (random walk backwards).
+  const [candles, setCandles] = useState(() => seedCandles(CANDLE_COUNT, START_PRICE));
+  const [tick, setTick] = useState(0);
+  const candlesRef = useRef(candles);
+  candlesRef.current = candles;
+
+  // live sub-tick: nudges the last candle's close/hi/lo every TICK_MS
+  useEffect(() => {
+    const id = setInterval(() => {
+      setCandles((cur) => {
+        const next = cur.slice();
+        const last = { ...next[next.length - 1] };
+        const drift = (Math.random() - 0.5) * 12;
+        last.c = Math.max(1, last.c + drift);
+        last.h = Math.max(last.h, last.c);
+        last.l = Math.min(last.l, last.c);
+        next[next.length - 1] = last;
+        return next;
+      });
+      setTick((t) => (t + 1) & 0xffff);
+    }, TICK_MS);
+    return () => clearInterval(id);
+  }, []);
+
+  // open a new candle every CANDLE_MS, drop the oldest
+  useEffect(() => {
+    const id = setInterval(() => {
+      setCandles((cur) => {
+        const prev = cur[cur.length - 1];
+        const open = prev.c;
+        const close = open + (Math.random() - 0.5) * 20;
+        const high = Math.max(open, close) + Math.random() * 6;
+        const low = Math.min(open, close) - Math.random() * 6;
+        const vol = Math.round(50 + Math.random() * 180);
+        const t = prev.t + 1;
+        const next = cur.slice(-CANDLE_COUNT + 1);
+        next.push({ o: open, h: high, l: low, c: close, v: vol, t });
+        return next;
+      });
+    }, CANDLE_MS);
+    return () => clearInterval(id);
+  }, []);
+
+  const last = candles[candles.length - 1];
+  const first = candles[0];
+  const sessionChg = last.c - first.o;
+  const sessionPct = (sessionChg / first.o) * 100;
+  const high = Math.max(...candles.map((c) => c.h));
+  const low = Math.min(...candles.map((c) => c.l));
+  const up = sessionChg >= 0;
+  const greens = candles.filter((c) => c.c >= c.o).length;
+  const reds = candles.length - greens;
+
   return (
-    <div className="relative mx-auto w-full max-w-md h-44 xl:h-52">
-      <div className="absolute inset-0 rounded-3xl blur-2xl opacity-40 pointer-events-none"
-           style={{ background: 'radial-gradient(60% 60% at 25% 50%, #22d3ee, transparent 70%), radial-gradient(60% 60% at 75% 50%, #f472b6, transparent 70%)' }} />
-      <div className="relative h-full flex items-center justify-around px-6">
-        {/* Bull — glowing cyan */}
-        <div className="flex flex-col items-center gap-1">
-          <span className="text-7xl xl:text-8xl select-none"
-                style={{ filter: 'drop-shadow(0 0 16px rgba(34,211,238,0.9)) drop-shadow(0 0 32px rgba(59,130,246,0.6))' }}>
-            🐂
+    <div className="relative h-full rounded-2xl overflow-hidden border border-white/10
+                    bg-gradient-to-br from-[#0a0f24] via-[#07091a] to-[#030617]
+                    shadow-[0_20px_60px_-20px_rgba(0,0,0,0.6)] flex flex-col">
+      {/* header bar — like a broker's instrument strip */}
+      <div className="flex items-center justify-between px-4 py-2.5 border-b border-white/5 bg-[rgba(255,255,255,0.02)]">
+        <div className="flex items-center gap-3">
+          <span className="flex items-center gap-1.5 text-[10px] font-semibold text-emerald-300">
+            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse shadow-[0_0_8px_rgba(16,185,129,0.8)]" />
+            LIVE SIMULATION
           </span>
-          <span className="text-[10.5px] uppercase tracking-[0.25em] font-bold text-cyan-300">Bulls</span>
+          <span className="text-[10.5px] text-gray-500">QFX · 1m · {CANDLE_COUNT} bars</span>
         </div>
-        {/* vs */}
-        <div className="flex flex-col items-center gap-1 -mt-4">
-          <span className="text-[10px] uppercase tracking-[0.3em] text-gray-500">vs</span>
-          <span className="w-px h-14 bg-gradient-to-b from-cyan-400/60 via-white/20 to-pink-400/60" />
-        </div>
-        {/* Bear — glowing pink */}
-        <div className="flex flex-col items-center gap-1">
-          <span className="text-7xl xl:text-8xl select-none"
-                style={{ filter: 'drop-shadow(0 0 16px rgba(244,114,182,0.9)) drop-shadow(0 0 32px rgba(236,72,153,0.6))' }}>
-            🐻
-          </span>
-          <span className="text-[10.5px] uppercase tracking-[0.25em] font-bold text-pink-300">Bears</span>
+        <div className="flex items-center gap-4 mono text-[11px]">
+          <span className="text-gray-400">O <span className="text-white">{last.o.toFixed(2)}</span></span>
+          <span className="text-gray-400">H <span className="text-emerald-300">{high.toFixed(2)}</span></span>
+          <span className="text-gray-400">L <span className="text-red-300">{low.toFixed(2)}</span></span>
+          <span className="text-gray-400">C <span className={up ? 'text-emerald-300' : 'text-red-300'}>{last.c.toFixed(2)}</span></span>
         </div>
       </div>
-      {/* reflective floor line */}
-      <div className="absolute inset-x-6 bottom-2 h-px bg-gradient-to-r from-transparent via-white/40 to-transparent" />
+
+      {/* big current price */}
+      <div className="flex items-end justify-between px-4 pt-3">
+        <div>
+          <div className="text-[10px] uppercase tracking-[0.25em] text-gray-500">QFX Index</div>
+          <div className="flex items-baseline gap-3">
+            <div className={`text-3xl xl:text-4xl font-black mono tabular-nums ${up ? 'text-emerald-300' : 'text-red-300'}`}>
+              {last.c.toFixed(2)}
+            </div>
+            <div className={`flex items-center gap-1 text-sm font-bold mono
+              ${up ? 'text-emerald-300' : 'text-red-300'}`}>
+              {up ? <TrendingUp className="w-4 h-4" /> : <TrendingDown className="w-4 h-4" />}
+              {up ? '+' : ''}{sessionChg.toFixed(2)} ({up ? '+' : ''}{sessionPct.toFixed(2)}%)
+            </div>
+          </div>
+        </div>
+        <div className="flex gap-1.5 text-[10px]">
+          <span className="px-2 py-1 rounded bg-emerald-500/15 text-emerald-300 font-semibold">{greens} GREENS</span>
+          <span className="px-2 py-1 rounded bg-red-500/15 text-red-300 font-semibold">{reds} REDS</span>
+        </div>
+      </div>
+
+      {/* chart */}
+      <div className="flex-1 min-h-0 px-2 pb-2">
+        <CandleChart candles={candles} tick={tick} />
+      </div>
     </div>
   );
 }
 
-/* ── Live indices ticker ──────────────────────────────────────────────── */
+function seedCandles(n, start) {
+  const out = [];
+  let p = start;
+  for (let i = 0; i < n; i++) {
+    const open = p;
+    const close = open + (Math.random() - 0.5) * 24;
+    const high = Math.max(open, close) + Math.random() * 8;
+    const low = Math.min(open, close) - Math.random() * 8;
+    out.push({ o: open, h: high, l: low, c: close, v: Math.round(50 + Math.random() * 180), t: i });
+    p = close;
+  }
+  return out;
+}
+
+/** Render the candles as SVG. Responsive — uses ResizeObserver to size the viewBox. */
+function CandleChart({ candles, tick }) {
+  const wrapRef = useRef(null);
+  const [size, setSize] = useState({ w: 800, h: 380 });
+
+  useEffect(() => {
+    if (!wrapRef.current || typeof ResizeObserver === 'undefined') return undefined;
+    const ro = new ResizeObserver((entries) => {
+      const e = entries[0];
+      if (!e) return;
+      setSize({ w: Math.max(200, Math.floor(e.contentRect.width)),
+                h: Math.max(160, Math.floor(e.contentRect.height)) });
+    });
+    ro.observe(wrapRef.current);
+    return () => ro.disconnect();
+  }, []);
+
+  const padL = 44, padR = 60, padT = 14, padB = 44;
+  const chartW = size.w - padL - padR;
+  const chartH = size.h - padT - padB;
+  const volH = Math.round(chartH * 0.22);
+  const priceH = chartH - volH - 4;
+
+  const vals = candles.flatMap((c) => [c.h, c.l]);
+  const vMax = Math.max(...vals);
+  const vMin = Math.min(...vals);
+  const pad = (vMax - vMin) * 0.07;
+  const hi = vMax + pad;
+  const lo = vMin - pad;
+
+  const x = (i) => padL + (i + 0.5) * (chartW / candles.length);
+  const y = (v) => padT + ((hi - v) / (hi - lo)) * priceH;
+  const bw = Math.max(2, chartW / candles.length - 2);
+
+  const volMax = Math.max(...candles.map((c) => c.v));
+  const vy = (v) => padT + priceH + 4 + (1 - v / volMax) * volH;
+
+  const last = candles[candles.length - 1];
+
+  // 20-SMA
+  const smaWin = 20;
+  const sma = candles.map((_, i) => {
+    if (i < smaWin - 1) return null;
+    let sum = 0;
+    for (let j = i - smaWin + 1; j <= i; j++) sum += candles[j].c;
+    return sum / smaWin;
+  });
+  const smaPath = sma.map((v, i) => (v == null ? '' : `${i === 0 || sma[i - 1] == null ? 'M' : 'L'}${x(i).toFixed(1)},${y(v).toFixed(1)}`)).join(' ');
+
+  // Y-axis ticks
+  const ticks = 5;
+  const yTicks = Array.from({ length: ticks + 1 }, (_, i) => lo + (i * (hi - lo)) / ticks);
+
+  return (
+    <div ref={wrapRef} className="w-full h-full">
+      <svg width="100%" height="100%" viewBox={`0 0 ${size.w} ${size.h}`} preserveAspectRatio="none">
+        <defs>
+          <linearGradient id="bgGlow" x1="0" x2="0" y1="0" y2="1">
+            <stop offset="0" stopColor="rgba(59,130,246,0.08)" />
+            <stop offset="1" stopColor="rgba(59,130,246,0)" />
+          </linearGradient>
+          <filter id="candleGlow" x="-50%" y="-50%" width="200%" height="200%">
+            <feGaussianBlur stdDeviation="1.4" result="g" />
+            <feMerge><feMergeNode in="g" /><feMergeNode in="SourceGraphic" /></feMerge>
+          </filter>
+        </defs>
+
+        {/* chart background */}
+        <rect x={padL} y={padT} width={chartW} height={priceH} fill="url(#bgGlow)" opacity="0.5" />
+        {/* horizontal gridlines + y labels */}
+        {yTicks.map((v, i) => (
+          <g key={i}>
+            <line x1={padL} x2={padL + chartW} y1={y(v)} y2={y(v)} stroke="rgba(148,163,184,0.09)" strokeWidth="1" />
+            <text x={padL - 6} y={y(v) + 3} textAnchor="end" fontSize="10" fill="#64748b">{v.toFixed(2)}</text>
+          </g>
+        ))}
+        {/* SMA line */}
+        {smaPath && <path d={smaPath} fill="none" stroke="#f59e0b" strokeWidth="1.3" opacity="0.85" />}
+
+        {/* candles + volume */}
+        {candles.map((c, i) => {
+          const up = c.c >= c.o;
+          const color = up ? '#10b981' : '#ef4444';
+          const bodyTop = y(Math.max(c.o, c.c));
+          const bodyBot = y(Math.min(c.o, c.c));
+          const h = Math.max(1, bodyBot - bodyTop);
+          const cx = x(i);
+          return (
+            <g key={i} filter={i === candles.length - 1 ? 'url(#candleGlow)' : undefined}>
+              <line x1={cx} x2={cx} y1={y(c.h)} y2={y(c.l)} stroke={color} strokeWidth="1" opacity="0.9" />
+              <rect x={cx - bw / 2} y={bodyTop} width={bw} height={h}
+                    fill={up ? 'rgba(16,185,129,0.85)' : 'rgba(239,68,68,0.85)'}
+                    stroke={color} strokeWidth="0.6" rx="0.8" />
+              <rect x={cx - bw / 2} y={vy(c.v)} width={bw}
+                    height={padT + priceH + 4 + volH - vy(c.v)}
+                    fill={color} opacity="0.4" />
+            </g>
+          );
+        })}
+
+        {/* current price line */}
+        <line x1={padL} x2={padL + chartW} y1={y(last.c)} y2={y(last.c)}
+              stroke={last.c >= last.o ? '#10b981' : '#ef4444'} strokeWidth="0.8"
+              strokeDasharray="3 3" opacity="0.65" />
+        {/* current price pill on right */}
+        <g transform={`translate(${padL + chartW + 4}, ${y(last.c) - 10})`}>
+          <rect width="50" height="20" rx="4"
+                fill={last.c >= last.o ? '#10b981' : '#ef4444'} />
+          <text x="25" y="14" textAnchor="middle" fontSize="11" fontWeight="700" fill="#0b0b0b">
+            {last.c.toFixed(2)}
+          </text>
+        </g>
+
+        {/* volume axis label */}
+        <text x={padL - 6} y={padT + priceH + 16} textAnchor="end" fontSize="9" fill="#475569">VOL</text>
+        <line x1={padL} x2={padL + chartW} y1={padT + priceH + 4} y2={padT + priceH + 4}
+              stroke="rgba(148,163,184,0.12)" strokeWidth="1" />
+      </svg>
+    </div>
+  );
+}
+
+/* ─────────────────────────────────────────────────────────────────────── */
+/*                    Live indices ticker + sentiment                       */
+/* ─────────────────────────────────────────────────────────────────────── */
 
 function LiveIndicesTicker() {
-  // Realistic last-close values for the index ticker. Values drift gently on a
-  // slow timer so the panel feels alive on the login page. Marked SAMPLE — real
-  // live quotes require authentication and arrive after sign-in.
   const base = useMemo(() => ([
     { key: 'NIFTY 50',    v: 25921.80, p: 0.79 },
     { key: 'BANKNIFTY',   v: 64552.90, p: 1.07 },
@@ -478,43 +643,43 @@ function LiveIndicesTicker() {
   useEffect(() => {
     const t = setInterval(() => {
       setRows((cur) => cur.map((r, i) => {
-        const drift = (Math.sin(Date.now() / (4000 + i * 700)) * 0.04);
-        const newP = Number((r.p + drift * 0.04).toFixed(2));
-        const newV = Number((r.v * (1 + drift * 0.0002)).toFixed(2));
-        return { ...r, v: newV, p: newP };
+        const drift = Math.sin(Date.now() / (4000 + i * 700)) * 0.04;
+        return {
+          ...r,
+          v: Number((r.v * (1 + drift * 0.0002)).toFixed(2)),
+          p: Number((r.p + drift * 0.04).toFixed(2)),
+        };
       }));
     }, 1600);
     return () => clearInterval(t);
   }, []);
   return (
-    <div className="glass-card p-4 space-y-3 relative overflow-hidden">
-      <div className="absolute inset-0 pointer-events-none opacity-30"
-           style={{ background: 'radial-gradient(400px 200px at 90% 0%, rgba(236,72,153,0.25), transparent 55%)' }} />
-      <div className="relative flex items-center justify-between">
+    <div className="glass-card p-3.5 relative overflow-hidden">
+      <div className="flex items-center justify-between mb-2.5">
         <div className="flex items-center gap-2">
-          <Activity className="w-4 h-4 text-pink-400" />
-          <span className="text-[12px] font-bold uppercase tracking-wider text-white">Live Market</span>
+          <Activity className="w-4 h-4 text-brand-300" />
+          <span className="text-[11.5px] font-bold uppercase tracking-wider text-white">Market Snapshot</span>
         </div>
-        <span className="flex items-center gap-1.5 text-[10px] font-semibold text-emerald-300">
-          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse shadow-[0_0_8px_rgba(16,185,129,0.8)]" />
+        <span className="flex items-center gap-1.5 text-[9.5px] font-semibold text-amber-300">
+          <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse" />
           SAMPLE
         </span>
       </div>
-      <div className="relative space-y-2">
+      <div className="space-y-1.5">
         {rows.map((r) => {
           const up = r.p >= 0;
           return (
             <div key={r.key}
-              className="flex items-center justify-between gap-3 p-2.5 rounded-lg
+              className="flex items-center justify-between gap-3 px-2.5 py-2 rounded-lg
                          bg-[rgba(255,255,255,0.03)] border border-[rgba(255,255,255,0.06)]
                          hover:bg-[rgba(255,255,255,0.06)] transition">
               <div className="min-w-0">
-                <div className="text-[11px] font-semibold text-gray-200 truncate">{r.key}</div>
+                <div className="text-[10.5px] font-semibold text-gray-300 truncate tracking-wide">{r.key}</div>
                 <div className="mono text-[13px] font-bold text-white tabular-nums">
                   {r.v.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                 </div>
               </div>
-              <div className={`flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-bold mono
+              <div className={`flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-bold mono
                 ${up ? 'bg-emerald-500/15 text-emerald-300' : 'bg-red-500/15 text-red-300'}`}>
                 {up ? <TrendingUp className="w-3 h-3" /> : <TrendingDown className="w-3 h-3" />}
                 {up ? '+' : ''}{r.p.toFixed(2)}%
@@ -523,131 +688,70 @@ function LiveIndicesTicker() {
           );
         })}
       </div>
-      <div className="relative text-[10px] text-gray-500 border-t border-white/5 pt-2 leading-snug">
+      <div className="text-[10px] text-gray-500 mt-2.5 pt-2 border-t border-white/5 leading-snug">
         Sample market view. Real-time quotes stream after you sign in.
       </div>
     </div>
   );
 }
 
-/* ── 3D candlestick background (SVG) ──────────────────────────────────── */
-
-function Candlestick3DBackground() {
-  // Pseudo-random but stable candle sizes seeded from index.
-  const candles = useMemo(() => {
-    const arr = [];
-    for (let i = 0; i < 46; i++) {
-      const h = 30 + ((i * 97) % 180);
-      const y = 350 - h + ((i * 41) % 40);
-      const isBull = ((i * 13 + 5) % 7) < 4;
-      arr.push({ x: 20 + i * 42, y, h, bull: isBull });
-    }
-    return arr;
+/** Bull/Bear sentiment meter — animated split bar with large counts */
+function BullBearSentiment() {
+  const [p, setP] = useState(58); // % bullish
+  useEffect(() => {
+    const id = setInterval(() => {
+      setP((v) => {
+        const drift = (Math.random() - 0.5) * 3;
+        const next = Math.max(25, Math.min(80, v + drift));
+        return Number(next.toFixed(1));
+      });
+    }, 1500);
+    return () => clearInterval(id);
   }, []);
+  const bear = Number((100 - p).toFixed(1));
+  const bias = p >= 55 ? 'Bullish' : p <= 45 ? 'Bearish' : 'Neutral';
+  const biasCls = p >= 55 ? 'text-emerald-300' : p <= 45 ? 'text-red-300' : 'text-amber-300';
   return (
-    <div className="absolute inset-0 overflow-hidden pointer-events-none"
-         style={{ perspective: '1200px' }}>
-      <svg viewBox="0 0 1920 420" preserveAspectRatio="none"
-        className="absolute left-0 right-0 bottom-0 w-full h-[52vh]"
-        style={{ transform: 'rotateX(55deg) translateY(10%)', transformOrigin: 'bottom center', opacity: 0.55 }}>
-        <defs>
-          <linearGradient id="bullGrad" x1="0" x2="0" y1="0" y2="1">
-            <stop offset="0%" stopColor="#22d3ee" stopOpacity="0.95" />
-            <stop offset="100%" stopColor="#0891b2" stopOpacity="0.45" />
-          </linearGradient>
-          <linearGradient id="bearGrad" x1="0" x2="0" y1="0" y2="1">
-            <stop offset="0%" stopColor="#f472b6" stopOpacity="0.95" />
-            <stop offset="100%" stopColor="#be185d" stopOpacity="0.45" />
-          </linearGradient>
-          <linearGradient id="floorGrad" x1="0" x2="0" y1="0" y2="1">
-            <stop offset="0%" stopColor="rgba(139,92,246,0.25)" />
-            <stop offset="100%" stopColor="rgba(0,0,0,0.0)" />
-          </linearGradient>
-          <filter id="neonCandle" x="-50%" y="-50%" width="200%" height="200%">
-            <feGaussianBlur stdDeviation="4" result="glow" />
-            <feMerge>
-              <feMergeNode in="glow" /><feMergeNode in="SourceGraphic" />
-            </feMerge>
-          </filter>
-        </defs>
-        {/* reflective floor wash */}
-        <rect x="0" y="340" width="1920" height="80" fill="url(#floorGrad)" />
-        {/* grid lines */}
-        {Array.from({ length: 10 }).map((_, i) => (
-          <line key={i} x1="0" y1={i * 40} x2="1920" y2={i * 40}
-                stroke="rgba(148,163,184,0.08)" strokeWidth="1" />
-        ))}
-        {candles.map((c, i) => (
-          <g key={i} filter="url(#neonCandle)">
-            {/* wick */}
-            <line x1={c.x + 10} y1={c.y - 18} x2={c.x + 10} y2={c.y + c.h + 18}
-                  stroke={c.bull ? '#22d3ee' : '#f472b6'} strokeWidth="1.2" opacity="0.65" />
-            {/* body */}
-            <rect x={c.x} y={c.y} width="20" height={c.h}
-                  fill={c.bull ? 'url(#bullGrad)' : 'url(#bearGrad)'}
-                  stroke={c.bull ? 'rgba(34,211,238,0.95)' : 'rgba(244,114,182,0.95)'}
-                  strokeWidth="0.8" rx="2" />
-          </g>
-        ))}
-      </svg>
-      {/* a subtle grid wash over the whole page */}
-      <div className="absolute inset-0 opacity-[0.04]"
-           style={{ backgroundImage: 'linear-gradient(#fff 1px, transparent 1px), linear-gradient(90deg, #fff 1px, transparent 1px)',
-                    backgroundSize: '48px 48px' }} />
-      {/* top left big neon blob */}
-      <div className="absolute -top-40 -left-24 w-[40rem] h-[40rem] rounded-full blur-3xl opacity-50"
-           style={{ background: 'radial-gradient(closest-side, #8b5cf6 0%, transparent 70%)' }} />
-      {/* top right pink blob */}
-      <div className="absolute -top-10 right-0 w-[26rem] h-[26rem] rounded-full blur-3xl opacity-40"
-           style={{ background: 'radial-gradient(closest-side, #ec4899 0%, transparent 70%)' }} />
+    <div className="glass-card p-3.5 relative overflow-hidden">
+      <div className="flex items-center justify-between mb-3">
+        <div className="flex items-center gap-2">
+          <CircleDot className="w-4 h-4 text-brand-300" />
+          <span className="text-[11.5px] font-bold uppercase tracking-wider text-white">Market Bias</span>
+        </div>
+        <span className={`text-[10.5px] font-bold uppercase tracking-wider ${biasCls}`}>{bias}</span>
+      </div>
+      {/* split bar */}
+      <div className="flex rounded-md overflow-hidden h-9 border border-white/10">
+        <div className="relative flex items-center justify-start px-2.5"
+             style={{ width: `${p}%`, background: 'linear-gradient(90deg, #065f46, #10b981)' }}>
+          <span className="text-[11px] font-bold mono text-white">{p.toFixed(1)}%</span>
+        </div>
+        <div className="relative flex items-center justify-end px-2.5"
+             style={{ width: `${bear}%`, background: 'linear-gradient(90deg, #ef4444, #7f1d1d)' }}>
+          <span className="text-[11px] font-bold mono text-white">{bear.toFixed(1)}%</span>
+        </div>
+      </div>
+      <div className="flex justify-between text-[10px] text-gray-500 mt-1.5 px-0.5 uppercase tracking-wider">
+        <span>Bulls</span><span>Bears</span>
+      </div>
+      <div className="text-[10.5px] text-gray-500 mt-3 pt-2.5 border-t border-white/5 leading-snug">
+        Sentiment proxy — drifts every 1.5 s. Real-time OI bias is served after sign-in.
+      </div>
     </div>
   );
 }
 
-function NeonRails() {
-  // Two thin diagonal neon lines that sweep across the top for a sci-fi "rail" feel.
+/* ── ambient backdrop: subtle grid + two glows. Deliberately understated. */
+function AmbientBackdrop() {
   return (
     <>
-      <div className="absolute top-12 left-0 right-0 h-px pointer-events-none"
-           style={{ background: 'linear-gradient(90deg, transparent, rgba(34,211,238,0.8), rgba(139,92,246,0.8), transparent)',
-                    filter: 'blur(0.3px)' }} />
-      <div className="absolute top-16 left-0 right-0 h-px pointer-events-none opacity-70"
-           style={{ background: 'linear-gradient(90deg, transparent, rgba(236,72,153,0.7), transparent)',
-                    filter: 'blur(0.4px)' }} />
+      <div className="absolute inset-0 opacity-[0.045] pointer-events-none"
+        style={{ backgroundImage: 'linear-gradient(#fff 1px, transparent 1px), linear-gradient(90deg, #fff 1px, transparent 1px)',
+                 backgroundSize: '56px 56px' }} />
+      <div className="absolute -top-40 -left-24 w-[40rem] h-[40rem] rounded-full blur-3xl opacity-40 pointer-events-none"
+        style={{ background: 'radial-gradient(closest-side, #1d4ed8 0%, transparent 70%)' }} />
+      <div className="absolute -bottom-40 -right-20 w-[36rem] h-[36rem] rounded-full blur-3xl opacity-35 pointer-events-none"
+        style={{ background: 'radial-gradient(closest-side, #0891b2 0%, transparent 70%)' }} />
     </>
-  );
-}
-
-function FloatingAmbient() {
-  const items = useMemo(() => {
-    const glyphs = ['📈', '📊', '✨', '💹', '🪄', '🌠', '🔮', '💎', '⚡'];
-    const arr = [];
-    for (let i = 0; i < 14; i++) {
-      arr.push({
-        glyph: glyphs[i % glyphs.length],
-        left: Math.round((i * 73) % 100),
-        bottom: -10 - ((i * 37) % 40),
-        size: 18 + ((i * 13) % 26),
-        duration: 14 + ((i * 7) % 18),
-        delay: -((i * 11) % 20),
-        tilt: ((i * 19) % 24) - 12,
-      });
-    }
-    return arr;
-  }, []);
-  return (
-    <div className="absolute inset-0 overflow-hidden pointer-events-none z-0" aria-hidden="true">
-      {items.map((it, i) => (
-        <span key={i} className="qf-float"
-          style={{
-            left: `${it.left}%`, bottom: `${it.bottom}px`,
-            fontSize: `${it.size}px`, animationDuration: `${it.duration}s`,
-            animationDelay: `${it.delay}s`,
-            transform: `rotate(${it.tilt}deg)`,
-          }}>
-          {it.glyph}
-        </span>
-      ))}
-    </div>
   );
 }
