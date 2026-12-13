@@ -1,9 +1,19 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useAuth } from '../AuthContext';
 import { useToast } from '../ToastContext';
-import { Lock, User, Eye, EyeOff, Loader2, ArrowRight, Mail, UserPlus, X } from 'lucide-react';
+import {
+  Lock, User, Eye, EyeOff, Loader2, ArrowRight, Mail, UserPlus, X,
+  TrendingUp, TrendingDown, Bot, FlaskConical, LineChart, ShieldCheck, Target, Activity, Sparkles,
+} from 'lucide-react';
 import { LogoIcon } from '../components/QuantFluxLogo';
 
+/**
+ * Login — modern, 3D-styled, theme-proof entry page.
+ *
+ * All handlers (login / register / forgot / reset) and state preserved exactly.
+ * Only the visual layout changed. Wrapped in ``.login-force-dark`` so the page
+ * always looks premium dark regardless of the user's saved theme.
+ */
 export default function Login() {
   const { login } = useAuth();
   const toast = useToast();
@@ -30,20 +40,14 @@ export default function Login() {
         body: JSON.stringify({ username, password }),
       });
       const data = await res.json();
-      if (!res.ok) {
-        toast.error(data.error || 'Login failed');
-        return;
-      }
+      if (!res.ok) { toast.error(data.error || 'Login failed'); return; }
       login(data.access_token, username, {
         full_name: data.user?.full_name || username,
         email: data.user?.email || '',
       });
       toast.success('Welcome back!');
-    } catch (err) {
-      toast.error('Connection error. Is the server running?');
-    } finally {
-      setLoading(false);
-    }
+    } catch { toast.error('Connection error. Is the server running?'); }
+    finally { setLoading(false); }
   };
 
   const handleRegister = async (e) => {
@@ -57,20 +61,14 @@ export default function Login() {
         body: JSON.stringify({ username, password, email, full_name: fullName }),
       });
       const data = await res.json();
-      if (!res.ok) {
-        toast.error(data.detail || data.error || 'Registration failed');
-        return;
-      }
+      if (!res.ok) { toast.error(data.detail || data.error || 'Registration failed'); return; }
       login(data.access_token, data.user?.username || username, {
         full_name: data.user?.full_name || fullName || username,
         email: data.user?.email || email,
       });
       toast.success('Account created! Welcome to QuantFlux.');
-    } catch (err) {
-      toast.error('Connection error. Is the server running?');
-    } finally {
-      setLoading(false);
-    }
+    } catch { toast.error('Connection error. Is the server running?'); }
+    finally { setLoading(false); }
   };
 
   const handleForgot = async (e) => {
@@ -84,31 +82,19 @@ export default function Login() {
         body: JSON.stringify({ username, email }),
       });
       const data = await res.json();
-      if (!res.ok) {
-        toast.error(data.detail || data.error || 'Verification failed');
-        return;
-      }
+      if (!res.ok) { toast.error(data.detail || data.error || 'Verification failed'); return; }
       setResetToken(data.reset_token);
       setMode('reset');
       toast.success('Identity verified! Set your new password.');
-    } catch (err) {
-      toast.error('Connection error. Is the server running?');
-    } finally {
-      setLoading(false);
-    }
+    } catch { toast.error('Connection error. Is the server running?'); }
+    finally { setLoading(false); }
   };
 
   const handleReset = async (e) => {
     e.preventDefault();
     if (!newPassword || !confirmPassword) return;
-    if (newPassword !== confirmPassword) {
-      toast.error('Passwords do not match');
-      return;
-    }
-    if (newPassword.length < 6) {
-      toast.error('Password must be at least 6 characters');
-      return;
-    }
+    if (newPassword !== confirmPassword) { toast.error('Passwords do not match'); return; }
+    if (newPassword.length < 6) { toast.error('Password must be at least 6 characters'); return; }
     setLoading(true);
     try {
       const res = await fetch('/api/auth/reset-password', {
@@ -117,549 +103,206 @@ export default function Login() {
         body: JSON.stringify({ token: resetToken, new_password: newPassword }),
       });
       const data = await res.json();
-      if (!res.ok) {
-        toast.error(data.detail || data.error || 'Reset failed');
-        return;
-      }
+      if (!res.ok) { toast.error(data.detail || data.error || 'Reset failed'); return; }
       toast.success('Password reset! Please sign in with your new password.');
-      setMode('login');
-      setPassword('');
-      setNewPassword('');
-      setConfirmPassword('');
-      setResetToken('');
-    } catch (err) {
-      toast.error('Connection error. Is the server running?');
-    } finally {
-      setLoading(false);
-    }
+      setMode('login'); setPassword(''); setNewPassword(''); setConfirmPassword(''); setResetToken('');
+    } catch { toast.error('Connection error. Is the server running?'); }
+    finally { setLoading(false); }
   };
 
   const isLogin = mode === 'login';
 
   return (
-    <div className="login-force-dark h-screen flex relative overflow-hidden bg-gradient-to-br from-black via-[#050807] to-surface-1">
-      {/* Floating ambient emojis — slow drift upward, low opacity, pointer-events none. */}
+    <div className="login-force-dark min-h-screen w-full relative overflow-hidden"
+         style={{ background: 'radial-gradient(1200px 800px at 20% 15%, #141033 0%, #0a0215 55%, #050007 100%)' }}>
+      {/* 3D depth background: candle silhouettes + neon rails + floating glyphs */}
+      <Candlestick3DBackground />
       <FloatingAmbient />
-      {/* Ambient glows + grid span the whole page — one cohesive canvas, no hard seam */}
-      <div className="absolute -top-32 -left-24 w-[32rem] h-[32rem] rounded-full bg-brand-500/10 blur-3xl animate-pulse pointer-events-none" />
-      <div className="absolute top-1/3 left-[46%] -translate-x-1/2 w-[38rem] h-[38rem] rounded-full bg-brand-600/10 blur-3xl animate-pulse pointer-events-none" style={{ animationDelay: '1.2s' }} />
-      <div
-        className="absolute inset-0 opacity-[0.035] pointer-events-none"
-        style={{
-          backgroundImage: 'linear-gradient(#fff 1px, transparent 1px), linear-gradient(90deg, #fff 1px, transparent 1px)',
-          backgroundSize: '46px 46px',
-        }}
-      />
+      <NeonRails />
 
-      {/* ══ Left hero (desktop only) ══ */}
-      <div className="hidden lg:flex lg:w-[54%] relative z-10">
-        <div className="flex flex-col justify-between p-10 w-full h-full overflow-hidden">
-          {/* Devotional blessing — ✦ divider above and below */}
-          <div className="text-center">
-            <div className="flex items-center justify-center gap-3 mb-3">
-              <span className="h-px w-14 bg-gradient-to-r from-transparent to-amber-400/50" />
-              <span className="text-amber-300/80 text-sm">✦</span>
-              <span className="h-px w-14 bg-gradient-to-l from-transparent to-amber-400/50" />
-            </div>
-            <p className="text-2xl font-semibold tracking-wide bg-gradient-to-r from-amber-200 via-yellow-100 to-amber-300 bg-clip-text text-transparent drop-shadow-[0_0_14px_rgba(251,191,36,0.35)]">
-              Jae Shri Radhe Govinda
-            </p>
-            <div className="flex items-center justify-center gap-3 mt-3">
-              <span className="h-px w-14 bg-gradient-to-r from-transparent to-amber-400/50" />
-              <span className="text-amber-300/80 text-sm">✦</span>
-              <span className="h-px w-14 bg-gradient-to-l from-transparent to-amber-400/50" />
-            </div>
-            <button
-              type="button"
-              onClick={() => setShowJanmashtami(true)}
-              className="inline-flex items-center gap-2 mt-4 px-4 py-1.5 rounded-full border border-amber-400/30 bg-amber-400/10 text-amber-200 text-sm font-medium hover:bg-amber-400/20 hover:border-amber-300/60 hover:text-amber-100 transition-colors"
-            >
-              <span aria-hidden="true">🪈</span>
-              Happy Janmashtami
-            </button>
-          </div>
+      <div className="relative z-10 min-h-screen grid grid-cols-1 xl:grid-cols-[1.1fr_minmax(0,460px)_300px] gap-6 lg:gap-10 px-5 py-6 lg:px-10 lg:py-10">
 
-          {/* Illustration — flexes to fill remaining height so the page never scrolls */}
-          <div className="flex-1 min-h-0 flex items-center justify-center py-3">
-            <svg viewBox="0 0 400 360" className="h-full w-auto max-h-[42vh] drop-shadow-2xl" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-                <defs>
-                  <linearGradient id="qfGreenF" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0" stopColor="#bbf7d0" />
-                    <stop offset="0.5" stopColor="#22c55e" />
-                    <stop offset="1" stopColor="#14532d" />
-                  </linearGradient>
-                  <linearGradient id="qfGreenT" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0" stopColor="#f0fdf4" />
-                    <stop offset="1" stopColor="#4ade80" />
-                  </linearGradient>
-                  <linearGradient id="qfGreenS" x1="0" y1="0" x2="1" y2="0">
-                    <stop offset="0" stopColor="#166534" />
-                    <stop offset="1" stopColor="#052e16" />
-                  </linearGradient>
-                  <linearGradient id="qfSilver" x1="0" y1="0" x2="1" y2="1">
-                    <stop offset="0" stopColor="#f9fafb" />
-                    <stop offset="0.5" stopColor="#9ca3af" />
-                    <stop offset="1" stopColor="#374151" />
-                  </linearGradient>
-                  <linearGradient id="qfPed" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0" stopColor="#e5e7eb" />
-                    <stop offset="0.5" stopColor="#9ca3af" />
-                    <stop offset="1" stopColor="#1f2937" />
-                  </linearGradient>
-                  <radialGradient id="qfSphere" cx="0.35" cy="0.3" r="0.75">
-                    <stop offset="0" stopColor="#ffffff" />
-                    <stop offset="0.45" stopColor="#9ca3af" />
-                    <stop offset="1" stopColor="#111827" />
-                  </radialGradient>
-                  <radialGradient id="qfGlow" cx="0.5" cy="0.5" r="0.5">
-                    <stop offset="0" stopColor="#22c55e" stopOpacity="0.4" />
-                    <stop offset="1" stopColor="#22c55e" stopOpacity="0" />
-                  </radialGradient>
-                </defs>
-
-                {/* ambient glow */}
-                <ellipse cx="200" cy="180" rx="185" ry="175" fill="url(#qfGlow)" />
-
-                {/* tilted orbit ring (behind) */}
-                <g transform="rotate(-22 205 200)">
-                  <ellipse cx="205" cy="200" rx="168" ry="58" stroke="url(#qfSilver)" strokeWidth="6" opacity="0.92" />
-                  <ellipse cx="205" cy="200" rx="168" ry="58" stroke="#000000" strokeWidth="1" opacity="0.2" />
-                </g>
-
-                {/* thin metallic rods (behind the bars) */}
-                <g stroke="url(#qfSilver)" strokeWidth="3" strokeLinecap="round">
-                  <line x1="168" y1="300" x2="168" y2="70" />
-                  <line x1="250" y1="300" x2="250" y2="95" />
-                  <line x1="300" y1="300" x2="300" y2="132" />
-                </g>
-
-                {/* reflective pedestal */}
-                <ellipse cx="200" cy="320" rx="122" ry="26" fill="#000000" opacity="0.35" />
-                <ellipse cx="200" cy="309" rx="120" ry="26" fill="url(#qfPed)" />
-                <ellipse cx="200" cy="303" rx="106" ry="20" fill="#d1d5db" opacity="0.6" />
-                <ellipse cx="200" cy="301" rx="88" ry="15" fill="#f3f4f6" opacity="0.5" />
-
-                {/* Bar A — green */}
-                <polygon points="150,150 163,140 199,140 186,150" fill="url(#qfGreenT)" />
-                <polygon points="186,150 199,140 199,286 186,296" fill="url(#qfGreenS)" />
-                <rect x="150" y="150" width="36" height="146" fill="url(#qfGreenF)" />
-                <rect x="156" y="156" width="6" height="132" rx="3" fill="#ffffff" opacity="0.22" />
-
-                {/* Bar B — green (tallest) */}
-                <polygon points="200,108 213,98 249,98 236,108" fill="url(#qfGreenT)" />
-                <polygon points="236,108 249,98 249,286 236,296" fill="url(#qfGreenS)" />
-                <rect x="200" y="108" width="36" height="188" fill="url(#qfGreenF)" />
-                <rect x="206" y="114" width="6" height="174" rx="3" fill="#ffffff" opacity="0.22" />
-
-                {/* Bar C — clear glass (short) */}
-                <polygon points="250,205 261,197 289,197 278,205" fill="#e2e8f0" opacity="0.35" />
-                <polygon points="278,205 289,197 289,286 278,294" fill="#94a3b8" opacity="0.35" />
-                <rect x="250" y="205" width="28" height="91" fill="#e2e8f0" opacity="0.16" />
-                <rect x="250" y="205" width="28" height="91" fill="none" stroke="#e2e8f0" strokeOpacity="0.5" />
-                <rect x="255" y="211" width="5" height="79" rx="2" fill="#ffffff" opacity="0.3" />
-
-                {/* chrome spheres atop the rods */}
-                <circle cx="168" cy="70" r="8" fill="url(#qfSphere)" />
-                <circle cx="250" cy="95" r="7" fill="url(#qfSphere)" />
-                <circle cx="300" cy="132" r="6" fill="url(#qfSphere)" />
-
-                {/* floating spheres */}
-                <circle cx="112" cy="250" r="10" fill="url(#qfSphere)" />
-                <circle cx="322" cy="232" r="8" fill="url(#qfSphere)" />
-              </svg>
-          </div>
-
-          {/* Headline */}
-          <div className="shrink-0">
-            <span className="inline-block px-3 py-1 rounded-full bg-brand-600/15 text-brand-400 text-xs font-semibold border border-brand-500/25">
-              Automated Trading &amp; Research
-            </span>
-            <h2 className="text-3xl xl:text-4xl font-extrabold leading-tight text-white mt-3">
-              Trade with{' '}
-              <span className="bg-gradient-to-r from-brand-400 to-brand-600 bg-clip-text text-transparent">QuantFlux</span>
-            </h2>
-            <p className="text-sm text-gray-400 mt-2 max-w-md leading-relaxed">
-              Automated strategies, deep Option-Chain &amp; VWAP research, backtesting and live risk controls — one precision platform.
-            </p>
-            <div className="flex flex-wrap gap-2 mt-4">
-              {['Automated Strategies', 'VWAP Research', 'Backtesting', 'Risk Analysis'].map((c) => (
-                <span key={c} className="px-3 py-1.5 rounded-lg bg-surface-2 border border-surface-3 text-xs text-gray-300">
-                  {c}
-                </span>
-              ))}
-            </div>
-          </div>
+        {/* ── LEFT: brand showcase ─────────────────────────────────────── */}
+        <div className="hidden lg:flex flex-col justify-center gap-6 xl:gap-8">
+          <JaiShriHeader onJanmashtami={() => setShowJanmashtami(true)} />
+          <BrandHero />
+          <FeatureChips />
+          <BullBearBadge />
         </div>
-      </div>
 
-      {/* ══ Right: sign-in column ══ */}
-      <div className="flex-1 flex justify-center overflow-y-auto px-4 relative z-10">
-        <div className="w-full max-w-md my-auto py-8">
-          {/* Devotional blessing (mobile only — hero shows it on desktop) */}
-          <div className="text-center mb-6 lg:hidden">
-            <div className="flex items-center justify-center gap-3 mb-2">
-              <span className="h-px w-10 bg-gradient-to-r from-transparent to-amber-400/50" />
-              <span className="text-amber-300/80 text-sm">✦</span>
-              <span className="h-px w-10 bg-gradient-to-l from-transparent to-amber-400/50" />
-            </div>
-            <p className="text-xl font-semibold tracking-wide bg-gradient-to-r from-amber-200 via-yellow-100 to-amber-300 bg-clip-text text-transparent drop-shadow-[0_0_12px_rgba(251,191,36,0.3)]">
-              Jae Shri Radhe Govinda
-            </p>
-            <div className="flex items-center justify-center gap-3 mt-2">
-              <span className="h-px w-10 bg-gradient-to-r from-transparent to-amber-400/50" />
-              <span className="text-amber-300/80 text-sm">✦</span>
-              <span className="h-px w-10 bg-gradient-to-l from-transparent to-amber-400/50" />
-            </div>
-            <button
-              type="button"
-              onClick={() => setShowJanmashtami(true)}
-              className="inline-flex items-center gap-2 mt-3 px-3.5 py-1 rounded-full border border-amber-400/30 bg-amber-400/10 text-amber-200 text-xs font-medium hover:bg-amber-400/20 hover:border-amber-300/60 hover:text-amber-100 transition-colors"
-            >
-              <span aria-hidden="true">🪈</span>
-              Happy Janmashtami
-            </button>
-          </div>
-
-          {/* Brand — sits atop the sign-in panel */}
-          <div className="flex items-center justify-center gap-3 mb-8">
-            <LogoIcon size={46} className="shadow-lg shadow-brand-500/20" />
-            <div className="leading-tight text-left">
-              <div className="text-2xl font-bold bg-gradient-to-r from-brand-400 to-brand-600 bg-clip-text text-transparent">
-                QuantFlux
-              </div>
-              <div className="text-[11px] text-gray-500 tracking-wide">Multi-User Automated Trading</div>
-            </div>
-          </div>
-
-        {/* Card — glass panel, premium regardless of saved theme */}
-        <div className="glass-card p-6">
-          {/* Tab toggle — only for login/register */}
-          {(mode === 'login' || mode === 'register') && (
-            <div className="flex rounded-lg bg-surface-2 p-1 mb-6">
-              <button
-                onClick={() => setMode('login')}
-                className={`flex-1 py-2 text-sm font-medium rounded-md transition-all ${
-                  isLogin
-                    ? 'bg-brand-600 text-white shadow'
-                    : 'text-gray-400 hover:text-white'
-                }`}
-              >
-                Sign In
-              </button>
-              <button
-                onClick={() => setMode('register')}
-                className={`flex-1 py-2 text-sm font-medium rounded-md transition-all ${
-                  mode === 'register'
-                    ? 'bg-brand-600 text-white shadow'
-                    : 'text-gray-400 hover:text-white'
-                }`}
-              >
-                Register
-              </button>
-            </div>
-          )}
-
-          {/* Forgot Password heading */}
-          {mode === 'forgot' && (
-            <div className="mb-6">
-              <h2 className="text-lg font-semibold text-white">Forgot Password</h2>
-              <p className="text-xs text-gray-500 mt-1">
-                Enter your username and registered email to verify your identity.
-              </p>
-            </div>
-          )}
-
-          {/* Reset Password heading */}
-          {mode === 'reset' && (
-            <div className="mb-6">
-              <h2 className="text-lg font-semibold text-white">Set New Password</h2>
-              <p className="text-xs text-gray-500 mt-1">
-                Choose a new password (min 6 characters).
-              </p>
-            </div>
-          )}
-
-          {/* ── Login / Register form ── */}
-          {(mode === 'login' || mode === 'register') && (
-            <form onSubmit={isLogin ? handleLogin : handleRegister} className="space-y-4">
-              {/* Full Name (register only) */}
-              {!isLogin && (
-                <div className="space-y-2">
-                  <label className="block text-sm font-medium text-gray-300">Full Name</label>
-                  <div className="relative">
-                    <UserPlus className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-500" />
-                    <input
-                      type="text"
-                      value={fullName}
-                      onChange={(e) => setFullName(e.target.value)}
-                      placeholder="John Doe"
-                      className="input-field glass-input w-full pl-10"
-                    />
+        {/* ── CENTER: glass login card ────────────────────────────────── */}
+        <div className="flex items-center justify-center">
+          <div className="w-full max-w-md relative">
+            {/* a soft neon halo behind the card */}
+            <div className="absolute -inset-4 rounded-[26px] blur-2xl opacity-50 pointer-events-none"
+                 style={{ background: 'conic-gradient(from 180deg at 50% 50%, #8b5cf6, #22d3ee, #ec4899, #8b5cf6)' }} />
+            <div className="glass-card relative p-6 overflow-hidden">
+              {/* brand mini-logo inside the card for context */}
+              <div className="flex items-center justify-center gap-2.5 mb-5">
+                <LogoIcon size={38} className="drop-shadow-[0_0_14px_rgba(139,92,246,0.55)]" />
+                <div className="text-left leading-tight">
+                  <div className="text-2xl font-extrabold tracking-tight"
+                       style={{ background: 'linear-gradient(90deg,#60a5fa,#a78bfa 55%,#f472b6)',
+                                WebkitBackgroundClip: 'text', backgroundClip: 'text', color: 'transparent' }}>
+                    QuantFlux
                   </div>
-                </div>
-              )}
-
-              {/* Email (register only) */}
-              {!isLogin && (
-                <div className="space-y-2">
-                  <label className="block text-sm font-medium text-gray-300">Email</label>
-                  <div className="relative">
-                    <Mail className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-500" />
-                    <input
-                      type="email"
-                      value={email}
-                      onChange={(e) => setEmail(e.target.value)}
-                      placeholder="you@example.com"
-                      className="input-field glass-input w-full pl-10"
-                      required={!isLogin}
-                    />
-                  </div>
-                </div>
-              )}
-
-              {/* Username */}
-              <div className="space-y-2">
-                <label className="block text-sm font-medium text-gray-300">Username</label>
-                <div className="relative">
-                  <User className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-500" />
-                  <input
-                    type="text"
-                    value={username}
-                    onChange={(e) => setUsername(e.target.value)}
-                    placeholder="Enter username"
-                    autoComplete="username"
-                    className="input-field glass-input w-full pl-10"
-                    autoFocus
-                  />
+                  <div className="text-[10.5px] tracking-[0.18em] uppercase text-gray-400">Automated Market Trading</div>
                 </div>
               </div>
 
-              {/* Password */}
-              <div className="space-y-2">
-                <label className="block text-sm font-medium text-gray-300">Password</label>
-                <div className="relative">
-                  <Lock className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-500" />
-                  <input
-                    type={showPwd ? 'text' : 'password'}
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder={isLogin ? 'Enter password' : 'Min 6 characters'}
-                    autoComplete={isLogin ? 'current-password' : 'new-password'}
-                    className="input-field glass-input w-full pl-10 pr-10"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowPwd(!showPwd)}
-                    className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-500 hover:text-white transition"
-                  >
-                    {showPwd ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                  </button>
-                </div>
-              </div>
-
-              {/* Forgot Password link (login only) */}
-              {isLogin && (
-                <div className="flex justify-end">
-                  <button
-                    type="button"
-                    onClick={() => setMode('forgot')}
-                    className="text-xs text-brand-400 hover:text-brand-300 transition"
-                  >
-                    Forgot Password?
-                  </button>
+              {/* mode tabs */}
+              {(mode === 'login' || mode === 'register') && (
+                <div className="flex rounded-full bg-[rgba(255,255,255,0.05)] border border-[rgba(255,255,255,0.08)] p-1 mb-5">
+                  <PillTab active={isLogin} onClick={() => setMode('login')} label="Sign In" />
+                  <PillTab active={mode === 'register'} onClick={() => setMode('register')} label="Register" />
                 </div>
               )}
 
-              {/* Registration note */}
-              {!isLogin && (
-                <div className="rounded-lg border border-brand-500/20 bg-brand-500/5 px-3 py-2">
-                  <p className="text-xs text-brand-400">
-                    <span className="font-semibold">Important:</span> Remember your username and email — you'll need both to reset your password if you forget it.
+              {mode === 'forgot' && (
+                <div className="mb-5">
+                  <h2 className="text-lg font-semibold text-white">Forgot Password</h2>
+                  <p className="text-xs text-gray-500 mt-1">
+                    Enter your username and registered email to verify your identity.
+                  </p>
+                </div>
+              )}
+              {mode === 'reset' && (
+                <div className="mb-5">
+                  <h2 className="text-lg font-semibold text-white">Set New Password</h2>
+                  <p className="text-xs text-gray-500 mt-1">
+                    Choose a new password (min 6 characters).
                   </p>
                 </div>
               )}
 
-              {/* Submit */}
-              <button
-                type="submit"
-                disabled={loading || !username || !password || (!isLogin && !email)}
-                className="w-full btn-primary glass-btn-primary rounded-lg flex items-center justify-center gap-2 py-3 text-sm font-semibold disabled:opacity-50 disabled:cursor-not-allowed"
-              >
-                {loading ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                ) : (
-                  <>
-                    {isLogin ? 'Sign In' : 'Create Account'}
-                    <ArrowRight className="w-4 h-4" />
-                  </>
-                )}
-              </button>
-            </form>
-          )}
+              {/* LOGIN / REGISTER FORM */}
+              {(mode === 'login' || mode === 'register') && (
+                <form onSubmit={isLogin ? handleLogin : handleRegister} className="space-y-3.5">
+                  {!isLogin && (
+                    <Field icon={<UserPlus className="w-4 h-4" />} label="Full Name">
+                      <input type="text" value={fullName} onChange={(e) => setFullName(e.target.value)}
+                        placeholder="John Doe" className="input-field glass-input w-full pl-10" />
+                    </Field>
+                  )}
+                  {!isLogin && (
+                    <Field icon={<Mail className="w-4 h-4" />} label="Email">
+                      <input type="email" value={email} onChange={(e) => setEmail(e.target.value)}
+                        placeholder="you@example.com" required={!isLogin}
+                        className="input-field glass-input w-full pl-10" />
+                    </Field>
+                  )}
+                  <Field icon={<User className="w-4 h-4" />} label={isLogin ? 'Username' : 'Username'}>
+                    <input type="text" value={username} onChange={(e) => setUsername(e.target.value)}
+                      placeholder={isLogin ? 'Enter username or email' : 'Choose a username'}
+                      autoComplete="username" autoFocus
+                      className="input-field glass-input w-full pl-10" />
+                  </Field>
+                  <Field icon={<Lock className="w-4 h-4" />} label="Password" right={
+                    <button type="button" onClick={() => setShowPwd(!showPwd)}
+                      className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-white transition">
+                      {showPwd ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>}>
+                    <input type={showPwd ? 'text' : 'password'} value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder={isLogin ? 'Enter password' : 'Min 6 characters'}
+                      autoComplete={isLogin ? 'current-password' : 'new-password'}
+                      className="input-field glass-input w-full pl-10 pr-10" />
+                  </Field>
 
-          {/* ── Forgot Password form ── */}
-          {mode === 'forgot' && (
-            <form onSubmit={handleForgot} className="space-y-4">
-              <div className="space-y-2">
-                <label className="block text-sm font-medium text-gray-300">Username</label>
-                <div className="relative">
-                  <User className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-500" />
-                  <input
-                    type="text"
-                    value={username}
-                    onChange={(e) => setUsername(e.target.value)}
-                    placeholder="Enter your username"
-                    className="input-field glass-input w-full pl-10"
-                    autoFocus
-                  />
-                </div>
-              </div>
+                  {isLogin && (
+                    <div className="flex justify-end -mt-1">
+                      <button type="button" onClick={() => setMode('forgot')}
+                        className="text-xs font-medium text-brand-300 hover:text-white transition">
+                        Forgot Password?
+                      </button>
+                    </div>
+                  )}
+                  {!isLogin && (
+                    <div className="rounded-lg border border-[rgba(96,165,250,0.25)] bg-[rgba(59,130,246,0.08)] px-3 py-2">
+                      <p className="text-[11.5px] text-brand-300">
+                        <span className="font-semibold">Important:</span> Remember your username and email — you'll need both to reset your password.
+                      </p>
+                    </div>
+                  )}
 
-              <div className="space-y-2">
-                <label className="block text-sm font-medium text-gray-300">Registered Email</label>
-                <div className="relative">
-                  <Mail className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-500" />
-                  <input
-                    type="email"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    placeholder="you@example.com"
-                    className="input-field glass-input w-full pl-10"
-                    required
-                  />
-                </div>
-              </div>
-
-              <button
-                type="submit"
-                disabled={loading || !username || !email}
-                className="w-full btn-primary glass-btn-primary rounded-lg flex items-center justify-center gap-2 py-3 text-sm font-semibold disabled:opacity-50 disabled:cursor-not-allowed"
-              >
-                {loading ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                ) : (
-                  <>
-                    Verify Identity
-                    <ArrowRight className="w-4 h-4" />
-                  </>
-                )}
-              </button>
-
-              <div className="flex justify-center">
-                <button
-                  type="button"
-                  onClick={() => setMode('login')}
-                  className="text-xs text-gray-400 hover:text-white transition"
-                >
-                  ← Back to Sign In
-                </button>
-              </div>
-            </form>
-          )}
-
-          {/* ── Reset Password form ── */}
-          {mode === 'reset' && (
-            <form onSubmit={handleReset} className="space-y-4">
-              <div className="space-y-2">
-                <label className="block text-sm font-medium text-gray-300">New Password</label>
-                <div className="relative">
-                  <Lock className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-500" />
-                  <input
-                    type={showPwd ? 'text' : 'password'}
-                    value={newPassword}
-                    onChange={(e) => setNewPassword(e.target.value)}
-                    placeholder="Min 6 characters"
-                    autoComplete="new-password"
-                    className="input-field glass-input w-full pl-10 pr-10"
-                    autoFocus
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowPwd(!showPwd)}
-                    className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-500 hover:text-white transition"
-                  >
-                    {showPwd ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                  </button>
-                </div>
-              </div>
-
-              <div className="space-y-2">
-                <label className="block text-sm font-medium text-gray-300">Confirm Password</label>
-                <div className="relative">
-                  <Lock className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-500" />
-                  <input
-                    type={showPwd ? 'text' : 'password'}
-                    value={confirmPassword}
-                    onChange={(e) => setConfirmPassword(e.target.value)}
-                    placeholder="Re-enter password"
-                    autoComplete="new-password"
-                    className="input-field glass-input w-full pl-10"
-                  />
-                </div>
-              </div>
-
-              {newPassword && confirmPassword && newPassword !== confirmPassword && (
-                <p className="text-xs text-red-400">Passwords do not match</p>
+                  <SubmitButton loading={loading}
+                    disabled={!username || !password || (!isLogin && !email)}
+                    label={isLogin ? 'Sign In' : 'Create Account'} />
+                </form>
               )}
 
-              <button
-                type="submit"
-                disabled={loading || !newPassword || !confirmPassword || newPassword !== confirmPassword}
-                className="w-full btn-primary glass-btn-primary rounded-lg flex items-center justify-center gap-2 py-3 text-sm font-semibold disabled:opacity-50 disabled:cursor-not-allowed"
-              >
-                {loading ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                ) : (
-                  <>
-                    Reset Password
-                    <ArrowRight className="w-4 h-4" />
-                  </>
-                )}
-              </button>
+              {/* FORGOT */}
+              {mode === 'forgot' && (
+                <form onSubmit={handleForgot} className="space-y-3.5">
+                  <Field icon={<User className="w-4 h-4" />} label="Username">
+                    <input type="text" value={username} onChange={(e) => setUsername(e.target.value)}
+                      placeholder="Enter your username" autoFocus
+                      className="input-field glass-input w-full pl-10" />
+                  </Field>
+                  <Field icon={<Mail className="w-4 h-4" />} label="Registered Email">
+                    <input type="email" value={email} onChange={(e) => setEmail(e.target.value)}
+                      placeholder="you@example.com" required
+                      className="input-field glass-input w-full pl-10" />
+                  </Field>
+                  <SubmitButton loading={loading}
+                    disabled={!username || !email} label="Verify Identity" />
+                  <button type="button" onClick={() => setMode('login')}
+                    className="w-full text-xs text-gray-400 hover:text-white transition">
+                    ← Back to Sign In
+                  </button>
+                </form>
+              )}
 
-              <div className="flex justify-center">
-                <button
-                  type="button"
-                  onClick={() => { setMode('login'); setResetToken(''); }}
-                  className="text-xs text-gray-400 hover:text-white transition"
-                >
-                  ← Back to Sign In
-                </button>
+              {/* RESET */}
+              {mode === 'reset' && (
+                <form onSubmit={handleReset} className="space-y-3.5">
+                  <Field icon={<Lock className="w-4 h-4" />} label="New Password" right={
+                    <button type="button" onClick={() => setShowPwd(!showPwd)}
+                      className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-white transition">
+                      {showPwd ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>}>
+                    <input type={showPwd ? 'text' : 'password'} value={newPassword}
+                      onChange={(e) => setNewPassword(e.target.value)}
+                      placeholder="Min 6 characters" autoComplete="new-password" autoFocus
+                      className="input-field glass-input w-full pl-10 pr-10" />
+                  </Field>
+                  <Field icon={<Lock className="w-4 h-4" />} label="Confirm New Password">
+                    <input type={showPwd ? 'text' : 'password'} value={confirmPassword}
+                      onChange={(e) => setConfirmPassword(e.target.value)}
+                      placeholder="Re-enter password" autoComplete="new-password"
+                      className="input-field glass-input w-full pl-10" />
+                  </Field>
+                  <SubmitButton loading={loading}
+                    disabled={!newPassword || !confirmPassword} label="Reset Password" />
+                </form>
+              )}
+
+              <div className="mt-5 text-center text-[11px] text-gray-500 flex items-center justify-center gap-1.5">
+                <ShieldCheck className="w-3 h-3 text-emerald-400" />
+                Secure session · Multi-user trading platform
               </div>
-            </form>
-          )}
+            </div>
+          </div>
         </div>
 
-        {/* Footer */}
-        <p className="text-center text-xs text-gray-600 mt-6">
-          QuantFlux · Multi-User Automated Trading
-        </p>
+        {/* ── RIGHT: live indices ticker ──────────────────────────────── */}
+        <div className="hidden xl:flex flex-col justify-center">
+          <LiveIndicesTicker />
         </div>
+
       </div>
 
-      {/* Janmashtami greeting — plays in-page, no navigation */}
+      {/* Janmashtami modal preserved verbatim */}
       {showJanmashtami && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
-          onClick={() => setShowJanmashtami(false)}
-        >
-          <div
-            className="relative w-full max-w-[420px] h-[88vh] rounded-2xl overflow-hidden border border-amber-400/30 shadow-2xl shadow-amber-500/10 bg-white"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <button
-              type="button"
-              onClick={() => setShowJanmashtami(false)}
-              aria-label="Close greeting"
-              className="absolute top-2 right-2 z-10 p-1.5 rounded-full bg-black/50 text-white/80 hover:bg-black/70 hover:text-white transition-colors"
-            >
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
+             onClick={() => setShowJanmashtami(false)}>
+          <div className="relative w-full max-w-[420px] h-[88vh] rounded-2xl overflow-hidden border border-amber-400/30 shadow-2xl shadow-amber-500/10 bg-white"
+               onClick={(e) => e.stopPropagation()}>
+            <button type="button" onClick={() => setShowJanmashtami(false)} aria-label="Close greeting"
+                    className="absolute top-2 right-2 z-10 p-1.5 rounded-full bg-black/50 text-white/80 hover:bg-black/70 hover:text-white transition-colors">
               <X className="w-4 h-4" />
             </button>
-            <iframe
-              src="/happy-janmashtami.html"
-              title="Happy Janmashtami"
-              className="w-full h-full border-0"
-            />
+            <iframe src="/happy-janmashtami.html" title="Happy Janmashtami" className="w-full h-full border-0" />
           </div>
         </div>
       )}
@@ -667,11 +310,316 @@ export default function Login() {
   );
 }
 
-/** Low-opacity emojis slowly drift upward in the background of the login page.
- *  Purely decorative — pointer-events disabled and respects reduced-motion. */
+/* ─────────────────────────────────────────────────────────────────────── */
+/*                             Helper components                           */
+/* ─────────────────────────────────────────────────────────────────────── */
+
+function PillTab({ active, onClick, label }) {
+  return (
+    <button type="button" onClick={onClick}
+      className={`flex-1 py-2 text-sm font-semibold rounded-full transition-all ${active
+        ? 'text-white shadow-[0_6px_20px_rgba(139,92,246,0.45)]'
+        : 'text-gray-400 hover:text-white'}`}
+      style={active ? { background: 'linear-gradient(90deg,#3b82f6,#8b5cf6)' } : {}}>
+      {label}
+    </button>
+  );
+}
+
+function Field({ icon, label, children, right }) {
+  return (
+    <div className="space-y-1.5">
+      <label className="block text-[11.5px] font-medium text-gray-300 uppercase tracking-wider">{label}</label>
+      <div className="relative">
+        <span className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400">{icon}</span>
+        {children}
+        {right}
+      </div>
+    </div>
+  );
+}
+
+function SubmitButton({ loading, disabled, label }) {
+  return (
+    <button type="submit" disabled={loading || disabled}
+      className="relative w-full btn-primary glass-btn-primary rounded-full flex items-center justify-center gap-2 py-3 text-sm font-bold uppercase tracking-wider disabled:opacity-50 disabled:cursor-not-allowed overflow-hidden group">
+      <span className="relative z-10 flex items-center gap-2">
+        {loading ? <Loader2 className="w-4 h-4 animate-spin" />
+          : <>{label}<ArrowRight className="w-4 h-4 transition-transform group-hover:translate-x-0.5" /></>}
+      </span>
+      {/* sweep shine on hover */}
+      <span className="absolute inset-0 -translate-x-full group-hover:translate-x-full transition-transform duration-700 ease-out"
+            style={{ background: 'linear-gradient(90deg, transparent, rgba(255,255,255,0.18), transparent)' }} />
+    </button>
+  );
+}
+
+function JaiShriHeader({ onJanmashtami }) {
+  return (
+    <div className="text-center">
+      <div className="flex items-center justify-center gap-3 mb-3">
+        <span className="h-px w-14 bg-gradient-to-r from-transparent to-amber-400/50" />
+        <span className="text-amber-300/80 text-sm">✦</span>
+        <span className="h-px w-14 bg-gradient-to-l from-transparent to-amber-400/50" />
+      </div>
+      <p className="text-2xl font-semibold tracking-wide qf-shimmer-text"
+         style={{ background: 'linear-gradient(90deg, #fde68a, #fff7ed, #fcd34d, #fff, #fcd34d, #fde68a)',
+                  WebkitBackgroundClip: 'text', backgroundClip: 'text', color: 'transparent',
+                  backgroundSize: '220% 100%', filter: 'drop-shadow(0 0 14px rgba(251,191,36,0.35))' }}>
+        Jai Shri Radhe Govinda
+      </p>
+      <div className="flex items-center justify-center gap-3 mt-3">
+        <span className="h-px w-14 bg-gradient-to-r from-transparent to-amber-400/50" />
+        <span className="text-amber-300/80 text-sm">✦</span>
+        <span className="h-px w-14 bg-gradient-to-l from-transparent to-amber-400/50" />
+      </div>
+      <button type="button" onClick={onJanmashtami}
+        className="inline-flex items-center gap-2 mt-4 px-4 py-1.5 rounded-full border border-amber-400/30 bg-amber-400/10 text-amber-200 text-sm font-medium hover:bg-amber-400/20 hover:text-amber-100 transition-colors">
+        <Sparkles className="w-3.5 h-3.5" />Happy Janmashtami
+      </button>
+    </div>
+  );
+}
+
+function BrandHero() {
+  return (
+    <div className="text-center">
+      <div className="flex items-center justify-center gap-3 mb-2">
+        <LogoIcon size={56} className="drop-shadow-[0_0_28px_rgba(139,92,246,0.5)]" />
+        <div className="text-6xl xl:text-7xl font-black tracking-tight"
+             style={{ background: 'linear-gradient(90deg,#60a5fa 0%,#a78bfa 45%,#f472b6 100%)',
+                      WebkitBackgroundClip: 'text', backgroundClip: 'text', color: 'transparent',
+                      filter: 'drop-shadow(0 6px 24px rgba(139,92,246,0.35))' }}>
+          QuantFlux
+        </div>
+      </div>
+      <p className="text-sm xl:text-base text-gray-400 tracking-wide">
+        Automated Market Trading Platform
+      </p>
+    </div>
+  );
+}
+
+function FeatureChips() {
+  const chips = [
+    { icon: Bot,          label: 'Auto Trade' },
+    { icon: FlaskConical, label: 'Backtest' },
+    { icon: Target,       label: 'Strategy Lab' },
+    { icon: LineChart,    label: 'Analytics' },
+    { icon: ShieldCheck,  label: 'Risk Control' },
+  ];
+  return (
+    <div className="flex flex-wrap items-center justify-center gap-2.5">
+      {chips.map(({ icon: Icon, label }) => (
+        <div key={label}
+          className="group flex flex-col items-center gap-1.5 px-3.5 py-2.5 rounded-xl
+                     bg-[rgba(255,255,255,0.04)] border border-[rgba(255,255,255,0.08)]
+                     backdrop-blur-md hover:bg-[rgba(255,255,255,0.08)] hover:border-[rgba(139,92,246,0.5)]
+                     hover:shadow-[0_0_20px_rgba(139,92,246,0.25)] transition">
+          <span className="w-8 h-8 rounded-lg flex items-center justify-center bg-gradient-to-br from-brand-500/20 to-purple-500/20 border border-white/10">
+            <Icon className="w-4 h-4 text-brand-300 group-hover:text-white transition" />
+          </span>
+          <span className="text-[11px] text-gray-300 font-medium">{label}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function BullBearBadge() {
+  return (
+    <div className="relative mx-auto w-full max-w-md h-44 xl:h-52">
+      <div className="absolute inset-0 rounded-3xl blur-2xl opacity-40 pointer-events-none"
+           style={{ background: 'radial-gradient(60% 60% at 25% 50%, #22d3ee, transparent 70%), radial-gradient(60% 60% at 75% 50%, #f472b6, transparent 70%)' }} />
+      <div className="relative h-full flex items-center justify-around px-6">
+        {/* Bull — glowing cyan */}
+        <div className="flex flex-col items-center gap-1">
+          <span className="text-7xl xl:text-8xl select-none"
+                style={{ filter: 'drop-shadow(0 0 16px rgba(34,211,238,0.9)) drop-shadow(0 0 32px rgba(59,130,246,0.6))' }}>
+            🐂
+          </span>
+          <span className="text-[10.5px] uppercase tracking-[0.25em] font-bold text-cyan-300">Bulls</span>
+        </div>
+        {/* vs */}
+        <div className="flex flex-col items-center gap-1 -mt-4">
+          <span className="text-[10px] uppercase tracking-[0.3em] text-gray-500">vs</span>
+          <span className="w-px h-14 bg-gradient-to-b from-cyan-400/60 via-white/20 to-pink-400/60" />
+        </div>
+        {/* Bear — glowing pink */}
+        <div className="flex flex-col items-center gap-1">
+          <span className="text-7xl xl:text-8xl select-none"
+                style={{ filter: 'drop-shadow(0 0 16px rgba(244,114,182,0.9)) drop-shadow(0 0 32px rgba(236,72,153,0.6))' }}>
+            🐻
+          </span>
+          <span className="text-[10.5px] uppercase tracking-[0.25em] font-bold text-pink-300">Bears</span>
+        </div>
+      </div>
+      {/* reflective floor line */}
+      <div className="absolute inset-x-6 bottom-2 h-px bg-gradient-to-r from-transparent via-white/40 to-transparent" />
+    </div>
+  );
+}
+
+/* ── Live indices ticker ──────────────────────────────────────────────── */
+
+function LiveIndicesTicker() {
+  // Realistic last-close values for the index ticker. Values drift gently on a
+  // slow timer so the panel feels alive on the login page. Marked SAMPLE — real
+  // live quotes require authentication and arrive after sign-in.
+  const base = useMemo(() => ([
+    { key: 'NIFTY 50',    v: 25921.80, p: 0.79 },
+    { key: 'BANKNIFTY',   v: 64552.90, p: 1.07 },
+    { key: 'SENSEX',      v: 84605.19, p: 0.91 },
+    { key: 'FIN NIFTY',   v: 28920.05, p: 1.39 },
+    { key: 'MIDCAP SEL',  v: 14538.20, p: 0.47 },
+    { key: 'INDIA VIX',   v: 12.86,    p: -3.21 },
+  ]), []);
+  const [rows, setRows] = useState(base);
+  useEffect(() => {
+    const t = setInterval(() => {
+      setRows((cur) => cur.map((r, i) => {
+        const drift = (Math.sin(Date.now() / (4000 + i * 700)) * 0.04);
+        const newP = Number((r.p + drift * 0.04).toFixed(2));
+        const newV = Number((r.v * (1 + drift * 0.0002)).toFixed(2));
+        return { ...r, v: newV, p: newP };
+      }));
+    }, 1600);
+    return () => clearInterval(t);
+  }, []);
+  return (
+    <div className="glass-card p-4 space-y-3 relative overflow-hidden">
+      <div className="absolute inset-0 pointer-events-none opacity-30"
+           style={{ background: 'radial-gradient(400px 200px at 90% 0%, rgba(236,72,153,0.25), transparent 55%)' }} />
+      <div className="relative flex items-center justify-between">
+        <div className="flex items-center gap-2">
+          <Activity className="w-4 h-4 text-pink-400" />
+          <span className="text-[12px] font-bold uppercase tracking-wider text-white">Live Market</span>
+        </div>
+        <span className="flex items-center gap-1.5 text-[10px] font-semibold text-emerald-300">
+          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse shadow-[0_0_8px_rgba(16,185,129,0.8)]" />
+          SAMPLE
+        </span>
+      </div>
+      <div className="relative space-y-2">
+        {rows.map((r) => {
+          const up = r.p >= 0;
+          return (
+            <div key={r.key}
+              className="flex items-center justify-between gap-3 p-2.5 rounded-lg
+                         bg-[rgba(255,255,255,0.03)] border border-[rgba(255,255,255,0.06)]
+                         hover:bg-[rgba(255,255,255,0.06)] transition">
+              <div className="min-w-0">
+                <div className="text-[11px] font-semibold text-gray-200 truncate">{r.key}</div>
+                <div className="mono text-[13px] font-bold text-white tabular-nums">
+                  {r.v.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                </div>
+              </div>
+              <div className={`flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-bold mono
+                ${up ? 'bg-emerald-500/15 text-emerald-300' : 'bg-red-500/15 text-red-300'}`}>
+                {up ? <TrendingUp className="w-3 h-3" /> : <TrendingDown className="w-3 h-3" />}
+                {up ? '+' : ''}{r.p.toFixed(2)}%
+              </div>
+            </div>
+          );
+        })}
+      </div>
+      <div className="relative text-[10px] text-gray-500 border-t border-white/5 pt-2 leading-snug">
+        Sample market view. Real-time quotes stream after you sign in.
+      </div>
+    </div>
+  );
+}
+
+/* ── 3D candlestick background (SVG) ──────────────────────────────────── */
+
+function Candlestick3DBackground() {
+  // Pseudo-random but stable candle sizes seeded from index.
+  const candles = useMemo(() => {
+    const arr = [];
+    for (let i = 0; i < 46; i++) {
+      const h = 30 + ((i * 97) % 180);
+      const y = 350 - h + ((i * 41) % 40);
+      const isBull = ((i * 13 + 5) % 7) < 4;
+      arr.push({ x: 20 + i * 42, y, h, bull: isBull });
+    }
+    return arr;
+  }, []);
+  return (
+    <div className="absolute inset-0 overflow-hidden pointer-events-none"
+         style={{ perspective: '1200px' }}>
+      <svg viewBox="0 0 1920 420" preserveAspectRatio="none"
+        className="absolute left-0 right-0 bottom-0 w-full h-[52vh]"
+        style={{ transform: 'rotateX(55deg) translateY(10%)', transformOrigin: 'bottom center', opacity: 0.55 }}>
+        <defs>
+          <linearGradient id="bullGrad" x1="0" x2="0" y1="0" y2="1">
+            <stop offset="0%" stopColor="#22d3ee" stopOpacity="0.95" />
+            <stop offset="100%" stopColor="#0891b2" stopOpacity="0.45" />
+          </linearGradient>
+          <linearGradient id="bearGrad" x1="0" x2="0" y1="0" y2="1">
+            <stop offset="0%" stopColor="#f472b6" stopOpacity="0.95" />
+            <stop offset="100%" stopColor="#be185d" stopOpacity="0.45" />
+          </linearGradient>
+          <linearGradient id="floorGrad" x1="0" x2="0" y1="0" y2="1">
+            <stop offset="0%" stopColor="rgba(139,92,246,0.25)" />
+            <stop offset="100%" stopColor="rgba(0,0,0,0.0)" />
+          </linearGradient>
+          <filter id="neonCandle" x="-50%" y="-50%" width="200%" height="200%">
+            <feGaussianBlur stdDeviation="4" result="glow" />
+            <feMerge>
+              <feMergeNode in="glow" /><feMergeNode in="SourceGraphic" />
+            </feMerge>
+          </filter>
+        </defs>
+        {/* reflective floor wash */}
+        <rect x="0" y="340" width="1920" height="80" fill="url(#floorGrad)" />
+        {/* grid lines */}
+        {Array.from({ length: 10 }).map((_, i) => (
+          <line key={i} x1="0" y1={i * 40} x2="1920" y2={i * 40}
+                stroke="rgba(148,163,184,0.08)" strokeWidth="1" />
+        ))}
+        {candles.map((c, i) => (
+          <g key={i} filter="url(#neonCandle)">
+            {/* wick */}
+            <line x1={c.x + 10} y1={c.y - 18} x2={c.x + 10} y2={c.y + c.h + 18}
+                  stroke={c.bull ? '#22d3ee' : '#f472b6'} strokeWidth="1.2" opacity="0.65" />
+            {/* body */}
+            <rect x={c.x} y={c.y} width="20" height={c.h}
+                  fill={c.bull ? 'url(#bullGrad)' : 'url(#bearGrad)'}
+                  stroke={c.bull ? 'rgba(34,211,238,0.95)' : 'rgba(244,114,182,0.95)'}
+                  strokeWidth="0.8" rx="2" />
+          </g>
+        ))}
+      </svg>
+      {/* a subtle grid wash over the whole page */}
+      <div className="absolute inset-0 opacity-[0.04]"
+           style={{ backgroundImage: 'linear-gradient(#fff 1px, transparent 1px), linear-gradient(90deg, #fff 1px, transparent 1px)',
+                    backgroundSize: '48px 48px' }} />
+      {/* top left big neon blob */}
+      <div className="absolute -top-40 -left-24 w-[40rem] h-[40rem] rounded-full blur-3xl opacity-50"
+           style={{ background: 'radial-gradient(closest-side, #8b5cf6 0%, transparent 70%)' }} />
+      {/* top right pink blob */}
+      <div className="absolute -top-10 right-0 w-[26rem] h-[26rem] rounded-full blur-3xl opacity-40"
+           style={{ background: 'radial-gradient(closest-side, #ec4899 0%, transparent 70%)' }} />
+    </div>
+  );
+}
+
+function NeonRails() {
+  // Two thin diagonal neon lines that sweep across the top for a sci-fi "rail" feel.
+  return (
+    <>
+      <div className="absolute top-12 left-0 right-0 h-px pointer-events-none"
+           style={{ background: 'linear-gradient(90deg, transparent, rgba(34,211,238,0.8), rgba(139,92,246,0.8), transparent)',
+                    filter: 'blur(0.3px)' }} />
+      <div className="absolute top-16 left-0 right-0 h-px pointer-events-none opacity-70"
+           style={{ background: 'linear-gradient(90deg, transparent, rgba(236,72,153,0.7), transparent)',
+                    filter: 'blur(0.4px)' }} />
+    </>
+  );
+}
+
 function FloatingAmbient() {
-  // Pre-pick positions / delays / glyphs so the layout is stable across renders.
-  const items = React.useMemo(() => {
+  const items = useMemo(() => {
     const glyphs = ['📈', '📊', '✨', '💹', '🪄', '🌠', '🔮', '💎', '⚡'];
     const arr = [];
     for (let i = 0; i < 14; i++) {
@@ -689,9 +637,6 @@ function FloatingAmbient() {
   }, []);
   return (
     <div className="absolute inset-0 overflow-hidden pointer-events-none z-0" aria-hidden="true">
-      {/* Soft aurora wash for depth */}
-      <div className="absolute inset-x-0 bottom-0 h-1/2 qf-pulse-slow"
-           style={{ background: 'radial-gradient(60% 60% at 50% 100%, rgba(59,130,246,0.15), transparent 70%)' }} />
       {items.map((it, i) => (
         <span key={i} className="qf-float"
           style={{
