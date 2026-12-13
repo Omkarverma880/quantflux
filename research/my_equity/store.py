@@ -118,6 +118,9 @@ def to_dict(row: MyEquityStock) -> dict:
         "touch_pct": float(row.touch_pct if row.touch_pct is not None else 0.25),
         "archived": bool(row.archived), "alerts_on": bool(getattr(row, "alerts_on", True)),
         "auto_fno": bool(getattr(row, "auto_fno", False)),
+        # autofno fire history lives in alert_state as "autofno:<level>:<day>" keys.
+        # Surfacing it lets the UI show a per-row "last fired" chip without a 2nd call.
+        "alert_state": dict(getattr(row, "alert_state", {}) or {}),
         "last_touch_at": row.last_touch_at.strftime("%Y-%m-%d %H:%M") if row.last_touch_at else None,
         "last_touch_level": float(row.last_touch_level) if row.last_touch_level is not None else None,
     }

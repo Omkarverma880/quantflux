@@ -101,13 +101,23 @@ export default function Toolbar({ view, setView, sectors = [], counts = {}, show
         {FILTERS.map(([k, l]) => {
           const n = counts[k];
           const on = view.filter === k;
-          if (k !== 'all' && !n) return null;          // never offer a filter that finds nothing
+          // Never hide 'all' or 'armed' — 'armed' stays visible so users know the
+          // per-row Auto Buy capability exists even before any row is turned on.
+          if (k !== 'all' && k !== 'armed' && !n) return null;
+          const isArmed = k === 'armed';
+          const armedActive = isArmed && n > 0;
           return (
             <button key={k} onClick={() => set({ filter: k })}
-              className={`px-2 py-1 rounded-full border text-[11.5px] font-medium transition ${on
+              title={isArmed ? (n > 0
+                ? `${n} stock${n === 1 ? '' : 's'} armed for auto option buy. Click to filter.`
+                : 'No stocks armed yet — set AUTO = ARMED on any F&O row in the table.') : undefined}
+              className={`px-2 py-1 rounded-full border text-[11.5px] font-medium transition flex items-center gap-1 ${on
                 ? 'border-brand-500 bg-brand-500 text-white'
-                : 'border-surface-3 text-gray-400 hover:text-gray-200 hover:border-surface-4'}`}>
-              {l}{n != null && <span className={`ml-1 ${on ? 'text-white/70' : 'text-gray-600'}`}>{n}</span>}
+                : isArmed && armedActive
+                  ? 'border-amber-500/60 text-amber-300 bg-amber-500/10 hover:bg-amber-500/15'
+                  : 'border-surface-3 text-gray-400 hover:text-gray-200 hover:border-surface-4'}`}>
+              {isArmed && armedActive && <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse" />}
+              {l}{n != null && <span className={`${on ? 'text-white/70' : isArmed && armedActive ? 'text-amber-200/80' : 'text-gray-600'}`}>{n}</span>}
             </button>
           );
         })}

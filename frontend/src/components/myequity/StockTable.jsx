@@ -25,6 +25,7 @@ const COLS = [
   ['levels', 'Research levels', 'left'],
   ['pnl', 'P&L since trigger', 'left'],
   ['added', 'Researched', 'right'],
+  ['auto', 'Auto Buy', 'left'],
   ['notes', 'What is happening', 'left'],
   ['actions', '', 'right'],
 ];
@@ -82,6 +83,67 @@ function SectorTag({ row, onChanged }) {
         <Pencil className="w-2.5 h-2.5" />
       </button>
     </span>
+  );
+}
+
+/** Dedicated Auto-Buy cell — the per-row arm/disarm for ``auto_fno``.
+ *  Shows a clear on/off pill, explains why it is disabled on non-F&O stocks,
+ *  and, when armed, shows the most recent "fired" entry from ``alert_state``
+ *  so the user can see at a glance when it last did something.
+ *
+ *  Note: the backend already supports this flag (see research/my_equity/autofno.py)
+ *  and the service already serializes ``auto_fno`` + ``alert_state`` on each row.
+ *  This is purely a UI reveal of existing capability. */
+function AutoBuyCell({ row, onToggle }) {
+  const fno = !!row.fno;
+  const armed = !!row.auto_fno;
+  // last 'autofno:...' entry from alert_state is what the engine writes after each fire
+  const state = row.alert_state || {};
+  const lastFire = React.useMemo(() => {
+    const entries = Object.entries(state).filter(([k]) => k.startsWith('autofno:'));
+    if (!entries.length) return null;
+    // key shape: autofno:<level>:<day> ; value: {at, ok, ...}
+    entries.sort((a, b) => (a[0] < b[0] ? 1 : -1));
+    const [k, v] = entries[0];
+    const parts = k.split(':');
+    return { level: parts[1], day: parts[2], at: v?.at, ok: v?.ok };
+  }, [state]);
+
+  if (!fno) {
+    return (
+      <div className="flex flex-col gap-0.5" title="Not an F&O stock — auto buy only works on stocks with listed options.">
+        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-surface-3 bg-surface-2/60 text-[10px] font-semibold text-gray-500 w-fit">
+          <span className="w-1.5 h-1.5 rounded-full bg-gray-500" />
+          N/A
+        </span>
+        <span className="text-[9.5px] text-gray-600 leading-tight">no F&O</span>
+      </div>
+    );
+  }
+  return (
+    <div className="flex flex-col gap-1" onClick={(e) => e.stopPropagation()}>
+      <button type="button" onClick={() => onToggle?.(!armed)}
+        title={armed
+          ? 'ARMED — on a research-level trigger, 1 ATM option buys automatically (call on long level, put on short). Click to disarm this stock.'
+          : 'OFF — click to arm. Needs the master "auto option buy" switch ON too.'}
+        aria-pressed={armed}
+        className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border-2 w-fit text-[10.5px] font-black tracking-[0.15em] transition
+          ${armed
+            ? 'border-amber-500 bg-amber-500/20 text-amber-200 shadow-[0_0_0_1px_rgba(245,158,11,0.3)]'
+            : 'border-surface-4 bg-surface-2/60 text-gray-500 hover:text-gray-200 hover:border-amber-500/50'}`}>
+        <span className={`w-1.5 h-1.5 rounded-full ${armed
+          ? 'bg-amber-400 shadow-[0_0_6px_rgba(245,158,11,0.9)] animate-pulse'
+          : 'bg-gray-500'}`} />
+        {armed ? 'ARMED' : 'OFF'}
+      </button>
+      {armed && lastFire && (
+        <span className="text-[9.5px] text-gray-500 leading-tight"
+              title={`Last autofno fire · level ${lastFire.level} · ${lastFire.day} at ${lastFire.at || '—'}`}>
+          last · {lastFire.at || lastFire.day}
+          {lastFire.ok === false ? <span className="text-red-400"> · failed</span> : null}
+        </span>
+      )}
+    </div>
   );
 }
 
@@ -266,8 +328,6 @@ export default function StockTable({ rows = [], onOpen, onChanged, onTrade, load
                           <span className="font-semibold text-gray-100 truncate">{r.symbol}</span>
                           <span className="text-[9.5px] text-gray-500">{r.exchange}</span>
                           <FnoTag on={r.fno} />
-                          <AutoFnoToggle on={r.auto_fno} fno={r.fno}
-                            onToggle={(v) => setAutoFno(r, v)} />
                           <CategoryPicker category={r.category} small onChange={(v) => setCategory(r, v)} />
                         </div>
                         <div className="flex items-center gap-1.5 min-w-0">
@@ -314,6 +374,10 @@ export default function StockTable({ rows = [], onOpen, onChanged, onTrade, load
                     <div className="text-[10.5px] text-gray-500">
                       {r.days_since_added == null ? '' : r.days_since_added === 0 ? 'today' : `${r.days_since_added}d ago`}
                     </div>
+                  </td>
+
+                  <td className={pad}>
+                    <AutoBuyCell row={r} onToggle={(v) => setAutoFno(r, v)} />
                   </td>
 
                   <td className={`${pad} max-w-[260px]`}>
