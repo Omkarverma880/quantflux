@@ -111,34 +111,33 @@ export default function Login() {
   const isLogin = mode === 'login';
 
   return (
-    <div className="login-force-dark min-h-screen w-full relative overflow-hidden flex items-center justify-center"
+    <div className="login-force-dark h-screen w-full relative overflow-hidden flex items-center justify-center"
          style={{ background: 'radial-gradient(1400px 900px at 10% 10%, #0b1230 0%, #050816 55%, #02040c 100%)' }}>
       <AmbientBackdrop />
 
-      {/* ── UNIFIED TERMINAL SHELL ─────────────────────────────────────── */}
-      <div className="relative z-10 w-full max-w-[1480px] my-6 mx-4 lg:my-8 lg:mx-8
+      {/* ── UNIFIED TERMINAL SHELL — locked to viewport, no page scroll ── */}
+      <div className="relative z-10 w-full max-w-[1480px] h-full max-h-[94vh] mx-4 lg:mx-8
                       rounded-2xl border border-white/10
                       bg-gradient-to-br from-[#0b0f24]/90 via-[#070a1a]/90 to-[#040611]/95
                       shadow-[0_30px_120px_-30px_rgba(0,0,0,0.9)] backdrop-blur-xl
-                      overflow-hidden">
+                      overflow-hidden flex flex-col">
 
-        {/* ── Row 1 — scrolling ticker ribbon ────────────────────────── */}
         <TickerRibbon />
 
-        {/* ── Row 2 — main split body ────────────────────────────────── */}
-        <div className="grid lg:grid-cols-[minmax(0,1.55fr)_minmax(0,500px)]">
+        {/* main split body — flex: fills whatever height the shell has */}
+        <div className="grid lg:grid-cols-[minmax(0,1.55fr)_minmax(0,500px)] flex-1 min-h-0">
 
-          {/* LEFT pane — brand + live candle chart */}
-          <section className="relative lg:border-r lg:border-white/10 p-6 lg:p-8 flex flex-col gap-5">
+          {/* LEFT pane */}
+          <section className="relative lg:border-r lg:border-white/10 p-4 lg:p-6 flex flex-col gap-4 min-h-0">
             <BrandBlock />
-            <div className="flex-1 min-h-[420px]">
+            <div className="flex-1 min-h-0">
               <CandleSimulator />
             </div>
             <KeyStatsStrip />
           </section>
 
-          {/* RIGHT pane — sign-in */}
-          <section className="relative p-6 lg:p-10 flex flex-col justify-center">
+          {/* RIGHT pane — form scrolls *inside* itself if the viewport is tiny */}
+          <section className="relative p-4 lg:p-6 flex flex-col justify-center overflow-y-auto min-h-0">
             <SignInPane
               mode={mode} setMode={setMode}
               isLogin={isLogin}
@@ -452,15 +451,66 @@ function Field({ icon, label, children, right }) {
 }
 
 function SubmitButton({ loading, disabled, label }) {
+  // Continuous gloss sweep: a bright highlight slides left → right forever on the
+  // button's surface, giving it the "reflecting light" look. Brighter base
+  // gradient + a stronger inner highlight so it never reads dim.
   return (
     <button type="submit" disabled={loading || disabled}
-      className="relative w-full btn-primary glass-btn-primary rounded-lg flex items-center justify-center gap-2 py-3 text-sm font-bold uppercase tracking-wider disabled:opacity-50 disabled:cursor-not-allowed overflow-hidden group">
-      <span className="relative z-10 flex items-center gap-2">
+      className="qf-signin-btn relative w-full rounded-lg flex items-center justify-center gap-2 py-3 text-sm font-bold uppercase tracking-wider disabled:opacity-60 disabled:cursor-not-allowed overflow-hidden group">
+      <span className="relative z-10 flex items-center gap-2 text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.35)]">
         {loading ? <Loader2 className="w-4 h-4 animate-spin" />
           : <>{label}<ArrowRight className="w-4 h-4 transition-transform group-hover:translate-x-0.5" /></>}
       </span>
-      <span className="absolute inset-0 -translate-x-full group-hover:translate-x-full transition-transform duration-700 ease-out"
-            style={{ background: 'linear-gradient(90deg, transparent, rgba(255,255,255,0.18), transparent)' }} />
+      {/* perpetual gloss — the reflecting light */}
+      <span aria-hidden="true" className="qf-gloss absolute inset-0 pointer-events-none" />
+      <style>{`
+        .qf-signin-btn {
+          background: linear-gradient(135deg, #3b82f6 0%, #2563eb 40%, #6d28d9 100%);
+          border: 1px solid rgba(255,255,255,0.22);
+          box-shadow:
+            0 10px 30px -8px rgba(59,130,246,0.55),
+            0 2px 6px rgba(109,40,217,0.35),
+            inset 0 1px 0 rgba(255,255,255,0.35),
+            inset 0 -1px 0 rgba(0,0,0,0.25);
+          transition: filter 180ms ease, transform 160ms ease, box-shadow 180ms ease;
+        }
+        .qf-signin-btn:hover:not(:disabled) {
+          filter: brightness(1.08) saturate(1.1);
+          transform: translateY(-1px);
+          box-shadow:
+            0 14px 36px -8px rgba(59,130,246,0.7),
+            0 2px 6px rgba(109,40,217,0.4),
+            inset 0 1px 0 rgba(255,255,255,0.4),
+            inset 0 -1px 0 rgba(0,0,0,0.25);
+        }
+        .qf-signin-btn:active:not(:disabled) { transform: translateY(0); filter: brightness(0.96); }
+        .qf-signin-btn:disabled .qf-gloss { animation: none; opacity: 0; }
+
+        .qf-gloss {
+          background: linear-gradient(110deg,
+            transparent 0%,
+            transparent 38%,
+            rgba(255,255,255,0.08) 45%,
+            rgba(255,255,255,0.55) 50%,
+            rgba(255,255,255,0.08) 55%,
+            transparent 62%,
+            transparent 100%);
+          background-size: 220% 100%;
+          background-position: -120% 0;
+          animation: qf-signin-sweep 2.6s ease-in-out infinite;
+          mix-blend-mode: screen;
+        }
+        .qf-signin-btn:hover .qf-gloss { animation-duration: 1.4s; }
+
+        @keyframes qf-signin-sweep {
+          0%   { background-position: -120% 0; }
+          60%  { background-position: 120% 0; }
+          100% { background-position: 120% 0; }
+        }
+        @media (prefers-reduced-motion: reduce) {
+          .qf-gloss { animation: none; }
+        }
+      `}</style>
     </button>
   );
 }
