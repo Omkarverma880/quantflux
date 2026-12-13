@@ -3,15 +3,19 @@ import { useAuth } from '../AuthContext';
 import { useToast } from '../ToastContext';
 import {
   Lock, User, Eye, EyeOff, Loader2, ArrowRight, Mail, UserPlus,
-  TrendingUp, TrendingDown, ShieldCheck, Activity, LineChart, Zap, BarChart3, CircleDot,
+  TrendingUp, TrendingDown, ShieldCheck, Activity, Zap, CircleDot,
 } from 'lucide-react';
 import { LogoIcon } from '../components/QuantFluxLogo';
 
 /**
- * Login — professional trading-terminal landing. Live candle simulator on the left,
- * glass sign-in card in the centre, live index ticker + bull/bear sentiment on the
- * right. No emojis, no decorations unrelated to markets. Every handler, every API
- * call and every form field is preserved verbatim from the previous version.
+ * Login — one unified trading-terminal shell.
+ *
+ * A single outer frame contains everything: a scrolling ticker ribbon at the top,
+ * a 2-column body (brand + live candle simulator on the left, sign-in on the right)
+ * separated by a single hair-line, and a bull/bear sentiment strip along the bottom.
+ * No stand-alone floating cards — every panel shares the shell's chrome.
+ *
+ * Every handler, every API call, every form field is preserved verbatim.
  */
 export default function Login() {
   const { login } = useAuth();
@@ -107,181 +111,319 @@ export default function Login() {
   const isLogin = mode === 'login';
 
   return (
-    <div className="login-force-dark min-h-screen w-full relative overflow-hidden"
+    <div className="login-force-dark min-h-screen w-full relative overflow-hidden flex items-center justify-center"
          style={{ background: 'radial-gradient(1400px 900px at 10% 10%, #0b1230 0%, #050816 55%, #02040c 100%)' }}>
-      {/* Ambient grid + glows — deliberately subtle so the chart & panels read clean */}
       <AmbientBackdrop />
 
-      <div className="relative z-10 min-h-screen grid grid-cols-1 lg:grid-cols-[minmax(0,1.3fr)_minmax(0,460px)_minmax(0,320px)] gap-6 lg:gap-8 px-5 py-6 lg:px-8 lg:py-8">
+      {/* ── UNIFIED TERMINAL SHELL ─────────────────────────────────────── */}
+      <div className="relative z-10 w-full max-w-[1480px] my-6 mx-4 lg:my-8 lg:mx-8
+                      rounded-2xl border border-white/10
+                      bg-gradient-to-br from-[#0b0f24]/90 via-[#070a1a]/90 to-[#040611]/95
+                      shadow-[0_30px_120px_-30px_rgba(0,0,0,0.9)] backdrop-blur-xl
+                      overflow-hidden">
 
-        {/* ── LEFT — Brand + live candle simulator ────────────────────── */}
-        <aside className="hidden lg:flex flex-col min-h-0 gap-6">
-          <BrandHeader />
-          <div className="flex-1 min-h-0">
-            <CandleSimulator />
-          </div>
-          <KeyStats />
-        </aside>
+        {/* ── Row 1 — scrolling ticker ribbon ────────────────────────── */}
+        <TickerRibbon />
 
-        {/* ── CENTER — Glass login card ───────────────────────────────── */}
-        <main className="flex items-center justify-center">
-          <div className="w-full max-w-md relative">
-            {/* soft neon halo */}
-            <div className="absolute -inset-4 rounded-[26px] blur-2xl opacity-40 pointer-events-none"
-                 style={{ background: 'conic-gradient(from 180deg at 50% 50%, #2563eb, #22d3ee, #8b5cf6, #2563eb)' }} />
-            <div className="glass-card relative p-6 overflow-hidden">
-              <div className="lg:hidden mb-5">
-                <BrandHeader compact />
-              </div>
+        {/* ── Row 2 — main split body ────────────────────────────────── */}
+        <div className="grid lg:grid-cols-[minmax(0,1.55fr)_minmax(0,500px)]">
 
-              <div className="flex items-center gap-2.5 mb-5">
-                <LogoIcon size={36} className="drop-shadow-[0_0_14px_rgba(59,130,246,0.55)]" />
-                <div className="text-left leading-tight">
-                  <div className="text-xl font-extrabold tracking-tight"
-                       style={{ background: 'linear-gradient(90deg,#60a5fa,#22d3ee 55%,#a78bfa)',
-                                WebkitBackgroundClip: 'text', backgroundClip: 'text', color: 'transparent' }}>
-                    Sign in to QuantFlux
-                  </div>
-                  <div className="text-[10.5px] tracking-[0.18em] uppercase text-gray-400">Automated Market Trading</div>
-                </div>
-              </div>
-
-              {(mode === 'login' || mode === 'register') && (
-                <div className="flex rounded-full bg-[rgba(255,255,255,0.05)] border border-[rgba(255,255,255,0.08)] p-1 mb-5">
-                  <PillTab active={isLogin} onClick={() => setMode('login')} label="Sign In" />
-                  <PillTab active={mode === 'register'} onClick={() => setMode('register')} label="Register" />
-                </div>
-              )}
-
-              {mode === 'forgot' && (
-                <div className="mb-5">
-                  <h2 className="text-lg font-semibold text-white">Forgot Password</h2>
-                  <p className="text-xs text-gray-500 mt-1">Enter your username and registered email to verify your identity.</p>
-                </div>
-              )}
-              {mode === 'reset' && (
-                <div className="mb-5">
-                  <h2 className="text-lg font-semibold text-white">Set New Password</h2>
-                  <p className="text-xs text-gray-500 mt-1">Choose a new password (min 6 characters).</p>
-                </div>
-              )}
-
-              {(mode === 'login' || mode === 'register') && (
-                <form onSubmit={isLogin ? handleLogin : handleRegister} className="space-y-3.5">
-                  {!isLogin && (
-                    <Field icon={<UserPlus className="w-4 h-4" />} label="Full Name">
-                      <input type="text" value={fullName} onChange={(e) => setFullName(e.target.value)}
-                        placeholder="John Doe" className="input-field glass-input w-full pl-10" />
-                    </Field>
-                  )}
-                  {!isLogin && (
-                    <Field icon={<Mail className="w-4 h-4" />} label="Email">
-                      <input type="email" value={email} onChange={(e) => setEmail(e.target.value)}
-                        placeholder="you@example.com" required={!isLogin}
-                        className="input-field glass-input w-full pl-10" />
-                    </Field>
-                  )}
-                  <Field icon={<User className="w-4 h-4" />} label="Username">
-                    <input type="text" value={username} onChange={(e) => setUsername(e.target.value)}
-                      placeholder={isLogin ? 'Enter username or email' : 'Choose a username'}
-                      autoComplete="username" autoFocus
-                      className="input-field glass-input w-full pl-10" />
-                  </Field>
-                  <Field icon={<Lock className="w-4 h-4" />} label="Password" right={
-                    <button type="button" onClick={() => setShowPwd(!showPwd)}
-                      className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-white transition">
-                      {showPwd ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                    </button>}>
-                    <input type={showPwd ? 'text' : 'password'} value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      placeholder={isLogin ? 'Enter password' : 'Min 6 characters'}
-                      autoComplete={isLogin ? 'current-password' : 'new-password'}
-                      className="input-field glass-input w-full pl-10 pr-10" />
-                  </Field>
-                  {isLogin && (
-                    <div className="flex justify-end -mt-1">
-                      <button type="button" onClick={() => setMode('forgot')}
-                        className="text-xs font-medium text-brand-300 hover:text-white transition">
-                        Forgot Password?
-                      </button>
-                    </div>
-                  )}
-                  {!isLogin && (
-                    <div className="rounded-lg border border-[rgba(96,165,250,0.25)] bg-[rgba(59,130,246,0.08)] px-3 py-2">
-                      <p className="text-[11.5px] text-brand-300">
-                        <span className="font-semibold">Important:</span> Remember your username and email — you'll need both to reset your password.
-                      </p>
-                    </div>
-                  )}
-                  <SubmitButton loading={loading}
-                    disabled={!username || !password || (!isLogin && !email)}
-                    label={isLogin ? 'Sign In' : 'Create Account'} />
-                </form>
-              )}
-
-              {mode === 'forgot' && (
-                <form onSubmit={handleForgot} className="space-y-3.5">
-                  <Field icon={<User className="w-4 h-4" />} label="Username">
-                    <input type="text" value={username} onChange={(e) => setUsername(e.target.value)}
-                      placeholder="Enter your username" autoFocus
-                      className="input-field glass-input w-full pl-10" />
-                  </Field>
-                  <Field icon={<Mail className="w-4 h-4" />} label="Registered Email">
-                    <input type="email" value={email} onChange={(e) => setEmail(e.target.value)}
-                      placeholder="you@example.com" required
-                      className="input-field glass-input w-full pl-10" />
-                  </Field>
-                  <SubmitButton loading={loading} disabled={!username || !email} label="Verify Identity" />
-                  <button type="button" onClick={() => setMode('login')}
-                    className="w-full text-xs text-gray-400 hover:text-white transition">
-                    ← Back to Sign In
-                  </button>
-                </form>
-              )}
-
-              {mode === 'reset' && (
-                <form onSubmit={handleReset} className="space-y-3.5">
-                  <Field icon={<Lock className="w-4 h-4" />} label="New Password" right={
-                    <button type="button" onClick={() => setShowPwd(!showPwd)}
-                      className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-white transition">
-                      {showPwd ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                    </button>}>
-                    <input type={showPwd ? 'text' : 'password'} value={newPassword}
-                      onChange={(e) => setNewPassword(e.target.value)}
-                      placeholder="Min 6 characters" autoComplete="new-password" autoFocus
-                      className="input-field glass-input w-full pl-10 pr-10" />
-                  </Field>
-                  <Field icon={<Lock className="w-4 h-4" />} label="Confirm New Password">
-                    <input type={showPwd ? 'text' : 'password'} value={confirmPassword}
-                      onChange={(e) => setConfirmPassword(e.target.value)}
-                      placeholder="Re-enter password" autoComplete="new-password"
-                      className="input-field glass-input w-full pl-10" />
-                  </Field>
-                  <SubmitButton loading={loading} disabled={!newPassword || !confirmPassword} label="Reset Password" />
-                </form>
-              )}
-
-              <div className="mt-5 pt-4 border-t border-white/5 text-center text-[11px] text-gray-500 flex items-center justify-center gap-1.5">
-                <ShieldCheck className="w-3 h-3 text-emerald-400" />
-                Secure session · Multi-user trading platform
-              </div>
+          {/* LEFT pane — brand + live candle chart */}
+          <section className="relative lg:border-r lg:border-white/10 p-6 lg:p-8 flex flex-col gap-5">
+            <BrandBlock />
+            <div className="flex-1 min-h-[420px]">
+              <CandleSimulator />
             </div>
-          </div>
-        </main>
+            <KeyStatsStrip />
+          </section>
 
-        {/* ── RIGHT — Live indices + bull/bear sentiment ──────────────── */}
-        <aside className="hidden lg:flex flex-col gap-4">
-          <LiveIndicesTicker />
-          <BullBearSentiment />
-        </aside>
+          {/* RIGHT pane — sign-in */}
+          <section className="relative p-6 lg:p-10 flex flex-col justify-center">
+            <SignInPane
+              mode={mode} setMode={setMode}
+              isLogin={isLogin}
+              username={username} setUsername={setUsername}
+              password={password} setPassword={setPassword}
+              email={email} setEmail={setEmail}
+              fullName={fullName} setFullName={setFullName}
+              showPwd={showPwd} setShowPwd={setShowPwd}
+              loading={loading}
+              newPassword={newPassword} setNewPassword={setNewPassword}
+              confirmPassword={confirmPassword} setConfirmPassword={setConfirmPassword}
+              handleLogin={handleLogin} handleRegister={handleRegister}
+              handleForgot={handleForgot} handleReset={handleReset}
+            />
+          </section>
+        </div>
 
+        {/* ── Row 3 — bull / bear sentiment strip ────────────────────── */}
+        <SentimentStrip />
       </div>
     </div>
   );
 }
 
 /* ─────────────────────────────────────────────────────────────────────── */
-/*                          Shared form primitives                          */
+/*                        Scrolling ticker ribbon                           */
+/* ─────────────────────────────────────────────────────────────────────── */
+
+function TickerRibbon() {
+  // One continuous scrolling strip of indices. Duplicated inline so the CSS
+  // keyframe can loop seamlessly; values drift gently to feel alive.
+  const base = useMemo(() => ([
+    { k: 'NIFTY 50',    v: 25921.80, p: 0.79 },
+    { k: 'BANKNIFTY',   v: 64552.90, p: 1.07 },
+    { k: 'SENSEX',      v: 84605.19, p: 0.91 },
+    { k: 'FIN NIFTY',   v: 28920.05, p: 1.39 },
+    { k: 'MIDCAP SEL',  v: 14538.20, p: 0.47 },
+    { k: 'INDIA VIX',   v: 12.86,    p: -3.21 },
+    { k: 'USD / INR',   v: 84.33,    p: 0.11 },
+    { k: 'GOLD',        v: 76892,    p: 0.52 },
+    { k: 'CRUDE',       v: 6214,     p: -0.84 },
+    { k: 'BRENT',       v: 73.48,    p: -0.61 },
+  ]), []);
+  const [rows, setRows] = useState(base);
+  useEffect(() => {
+    const id = setInterval(() => {
+      setRows((cur) => cur.map((r, i) => {
+        const drift = Math.sin(Date.now() / (4000 + i * 700)) * 0.04;
+        return { ...r, p: Number((r.p + drift * 0.04).toFixed(2)),
+                       v: Number((r.v * (1 + drift * 0.0002)).toFixed(2)) };
+      }));
+    }, 1600);
+    return () => clearInterval(id);
+  }, []);
+  const strip = [...rows, ...rows];
+  return (
+    <div className="border-b border-white/10 bg-[rgba(255,255,255,0.03)] overflow-hidden">
+      <div className="flex items-center">
+        <div className="flex items-center gap-2 px-4 py-2 border-r border-white/10
+                        bg-gradient-to-r from-brand-600/20 to-transparent whitespace-nowrap">
+          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse shadow-[0_0_8px_rgba(16,185,129,0.8)]" />
+          <span className="text-[10.5px] font-bold uppercase tracking-[0.2em] text-white">Markets</span>
+        </div>
+        <div className="flex-1 overflow-hidden relative">
+          <div className="flex items-center gap-8 whitespace-nowrap py-2 px-6
+                          animate-[tickerScroll_60s_linear_infinite] hover:[animation-play-state:paused]">
+            {strip.map((r, i) => {
+              const up = r.p >= 0;
+              return (
+                <span key={i} className="inline-flex items-center gap-2 text-[12px]">
+                  <span className="text-gray-300 font-semibold tracking-wide">{r.k}</span>
+                  <span className="mono font-bold text-white tabular-nums">
+                    {r.v.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  </span>
+                  <span className={`mono font-bold ${up ? 'text-emerald-300' : 'text-red-300'} inline-flex items-center gap-0.5`}>
+                    {up ? <TrendingUp className="w-3 h-3" /> : <TrendingDown className="w-3 h-3" />}
+                    {up ? '+' : ''}{r.p.toFixed(2)}%
+                  </span>
+                  <span className="text-white/10">·</span>
+                </span>
+              );
+            })}
+          </div>
+        </div>
+        <div className="hidden md:flex items-center gap-1.5 px-4 py-2 border-l border-white/10 bg-amber-500/5 whitespace-nowrap">
+          <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse" />
+          <span className="text-[10px] font-bold uppercase tracking-[0.2em] text-amber-300">Sample</span>
+        </div>
+      </div>
+      <style>{`
+        @keyframes tickerScroll {
+          from { transform: translateX(0); }
+          to   { transform: translateX(-50%); }
+        }
+      `}</style>
+    </div>
+  );
+}
+
+/* ─────────────────────────────────────────────────────────────────────── */
+/*                             Left pane blocks                             */
+/* ─────────────────────────────────────────────────────────────────────── */
+
+function BrandBlock() {
+  return (
+    <div className="flex items-center gap-3">
+      <LogoIcon size={48} className="drop-shadow-[0_0_20px_rgba(59,130,246,0.45)]" />
+      <div className="leading-tight">
+        <div className="text-4xl xl:text-5xl font-black tracking-tight"
+             style={{ background: 'linear-gradient(90deg,#60a5fa 0%,#22d3ee 55%,#a78bfa 100%)',
+                      WebkitBackgroundClip: 'text', backgroundClip: 'text', color: 'transparent',
+                      filter: 'drop-shadow(0 6px 20px rgba(59,130,246,0.35))' }}>
+          QuantFlux
+        </div>
+        <div className="text-[10.5px] xl:text-[11.5px] uppercase tracking-[0.22em] text-gray-400 mt-0.5">
+          Automated Market Trading · One Terminal
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function KeyStatsStrip() {
+  const stats = [
+    { label: 'Instruments',   value: 'NIFTY · BNF · SENSEX' },
+    { label: 'Live engines',  value: '12 strategies' },
+    { label: 'Backtest',      value: '3 yrs · 1-min OHLC' },
+    { label: 'Risk fence',    value: 'per-account cap' },
+  ];
+  return (
+    <div className="grid grid-cols-2 xl:grid-cols-4 rounded-lg border border-white/10
+                    bg-[rgba(255,255,255,0.03)] divide-y xl:divide-y-0 xl:divide-x divide-white/10 overflow-hidden">
+      {stats.map(({ label, value }) => (
+        <div key={label} className="px-4 py-2.5">
+          <div className="text-[9.5px] uppercase tracking-[0.2em] text-gray-500 font-semibold">{label}</div>
+          <div className="text-[12.5px] font-bold text-white mt-0.5">{value}</div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/* ─────────────────────────────────────────────────────────────────────── */
+/*                        Right pane — sign-in form                         */
+/* ─────────────────────────────────────────────────────────────────────── */
+
+function SignInPane(p) {
+  const {
+    mode, setMode, isLogin,
+    username, setUsername, password, setPassword, email, setEmail, fullName, setFullName,
+    showPwd, setShowPwd, loading,
+    newPassword, setNewPassword, confirmPassword, setConfirmPassword,
+    handleLogin, handleRegister, handleForgot, handleReset,
+  } = p;
+  return (
+    <div className="mx-auto w-full max-w-sm">
+      {/* small trader-style header — embedded, no card */}
+      <div className="flex items-center gap-2 text-[10px] uppercase tracking-[0.25em] text-gray-500 mb-2">
+        <span className="h-px flex-1 bg-gradient-to-r from-white/20 to-transparent" />
+        <span>Access Terminal</span>
+        <span className="h-px flex-1 bg-gradient-to-l from-white/20 to-transparent" />
+      </div>
+      <h1 className="text-2xl font-black text-white tracking-tight text-center mb-1">
+        {mode === 'forgot' ? 'Forgot Password'
+          : mode === 'reset' ? 'Set New Password'
+          : isLogin ? 'Welcome back' : 'Create your account'}
+      </h1>
+      <p className="text-[12px] text-gray-400 text-center mb-6">
+        {mode === 'forgot' ? 'Verify your identity to reset the password.'
+          : mode === 'reset' ? 'Choose a new password (min 6 characters).'
+          : isLogin ? 'Sign in to access your trading desk.' : 'Join QuantFlux — one terminal, every engine.'}
+      </p>
+
+      {(mode === 'login' || mode === 'register') && (
+        <div className="flex rounded-full bg-[rgba(255,255,255,0.05)] border border-[rgba(255,255,255,0.08)] p-1 mb-5">
+          <PillTab active={isLogin} onClick={() => setMode('login')} label="Sign In" />
+          <PillTab active={mode === 'register'} onClick={() => setMode('register')} label="Register" />
+        </div>
+      )}
+
+      {(mode === 'login' || mode === 'register') && (
+        <form onSubmit={isLogin ? handleLogin : handleRegister} className="space-y-3.5">
+          {!isLogin && (
+            <Field icon={<UserPlus className="w-4 h-4" />} label="Full Name">
+              <input type="text" value={fullName} onChange={(e) => setFullName(e.target.value)}
+                placeholder="John Doe" className="input-field glass-input w-full pl-10" />
+            </Field>
+          )}
+          {!isLogin && (
+            <Field icon={<Mail className="w-4 h-4" />} label="Email">
+              <input type="email" value={email} onChange={(e) => setEmail(e.target.value)}
+                placeholder="you@example.com" required={!isLogin}
+                className="input-field glass-input w-full pl-10" />
+            </Field>
+          )}
+          <Field icon={<User className="w-4 h-4" />} label="Username">
+            <input type="text" value={username} onChange={(e) => setUsername(e.target.value)}
+              placeholder={isLogin ? 'Enter username or email' : 'Choose a username'}
+              autoComplete="username" autoFocus
+              className="input-field glass-input w-full pl-10" />
+          </Field>
+          <Field icon={<Lock className="w-4 h-4" />} label="Password" right={
+            <button type="button" onClick={() => setShowPwd(!showPwd)}
+              className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-white transition">
+              {showPwd ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+            </button>}>
+            <input type={showPwd ? 'text' : 'password'} value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              placeholder={isLogin ? 'Enter password' : 'Min 6 characters'}
+              autoComplete={isLogin ? 'current-password' : 'new-password'}
+              className="input-field glass-input w-full pl-10 pr-10" />
+          </Field>
+          {isLogin && (
+            <div className="flex justify-end -mt-1">
+              <button type="button" onClick={() => setMode('forgot')}
+                className="text-xs font-medium text-brand-300 hover:text-white transition">
+                Forgot Password?
+              </button>
+            </div>
+          )}
+          {!isLogin && (
+            <div className="rounded-lg border border-[rgba(96,165,250,0.25)] bg-[rgba(59,130,246,0.08)] px-3 py-2">
+              <p className="text-[11.5px] text-brand-300">
+                <span className="font-semibold">Important:</span> Remember your username and email — you'll need both to reset your password.
+              </p>
+            </div>
+          )}
+          <SubmitButton loading={loading}
+            disabled={!username || !password || (!isLogin && !email)}
+            label={isLogin ? 'Sign In' : 'Create Account'} />
+        </form>
+      )}
+
+      {mode === 'forgot' && (
+        <form onSubmit={handleForgot} className="space-y-3.5">
+          <Field icon={<User className="w-4 h-4" />} label="Username">
+            <input type="text" value={username} onChange={(e) => setUsername(e.target.value)}
+              placeholder="Enter your username" autoFocus
+              className="input-field glass-input w-full pl-10" />
+          </Field>
+          <Field icon={<Mail className="w-4 h-4" />} label="Registered Email">
+            <input type="email" value={email} onChange={(e) => setEmail(e.target.value)}
+              placeholder="you@example.com" required
+              className="input-field glass-input w-full pl-10" />
+          </Field>
+          <SubmitButton loading={loading} disabled={!username || !email} label="Verify Identity" />
+          <button type="button" onClick={() => setMode('login')}
+            className="w-full text-xs text-gray-400 hover:text-white transition">
+            ← Back to Sign In
+          </button>
+        </form>
+      )}
+
+      {mode === 'reset' && (
+        <form onSubmit={handleReset} className="space-y-3.5">
+          <Field icon={<Lock className="w-4 h-4" />} label="New Password" right={
+            <button type="button" onClick={() => setShowPwd(!showPwd)}
+              className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-white transition">
+              {showPwd ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+            </button>}>
+            <input type={showPwd ? 'text' : 'password'} value={newPassword}
+              onChange={(e) => setNewPassword(e.target.value)}
+              placeholder="Min 6 characters" autoComplete="new-password" autoFocus
+              className="input-field glass-input w-full pl-10 pr-10" />
+          </Field>
+          <Field icon={<Lock className="w-4 h-4" />} label="Confirm New Password">
+            <input type={showPwd ? 'text' : 'password'} value={confirmPassword}
+              onChange={(e) => setConfirmPassword(e.target.value)}
+              placeholder="Re-enter password" autoComplete="new-password"
+              className="input-field glass-input w-full pl-10" />
+          </Field>
+          <SubmitButton loading={loading} disabled={!newPassword || !confirmPassword} label="Reset Password" />
+        </form>
+      )}
+
+      <div className="mt-6 pt-4 border-t border-white/5 text-center text-[11px] text-gray-500 flex items-center justify-center gap-1.5">
+        <ShieldCheck className="w-3 h-3 text-emerald-400" />
+        Secure session · Multi-user trading platform
+      </div>
+    </div>
+  );
+}
+
+/* ─────────────────────────────────────────────────────────────────────── */
+/*                        Form primitives (shared)                          */
 /* ─────────────────────────────────────────────────────────────────────── */
 
 function PillTab({ active, onClick, label }) {
@@ -324,76 +466,64 @@ function SubmitButton({ loading, disabled, label }) {
 }
 
 /* ─────────────────────────────────────────────────────────────────────── */
-/*                               Panels                                     */
+/*                       Bottom sentiment strip                             */
 /* ─────────────────────────────────────────────────────────────────────── */
 
-function BrandHeader({ compact = false }) {
+function SentimentStrip() {
+  const [p, setP] = useState(58);
+  useEffect(() => {
+    const id = setInterval(() => {
+      setP((v) => {
+        const drift = (Math.random() - 0.5) * 3;
+        return Number(Math.max(25, Math.min(80, v + drift)).toFixed(1));
+      });
+    }, 1500);
+    return () => clearInterval(id);
+  }, []);
+  const bear = Number((100 - p).toFixed(1));
+  const bias = p >= 55 ? 'Bullish' : p <= 45 ? 'Bearish' : 'Neutral';
+  const biasCls = p >= 55 ? 'text-emerald-300' : p <= 45 ? 'text-red-300' : 'text-amber-300';
   return (
-    <div className={compact ? 'text-center' : ''}>
-      <div className={`flex items-center ${compact ? 'justify-center' : ''} gap-3`}>
-        <LogoIcon size={compact ? 42 : 52} className="drop-shadow-[0_0_24px_rgba(59,130,246,0.45)]" />
-        <div className="leading-tight">
-          <div className={`${compact ? 'text-3xl' : 'text-5xl xl:text-6xl'} font-black tracking-tight`}
-               style={{ background: 'linear-gradient(90deg,#60a5fa 0%,#22d3ee 55%,#a78bfa 100%)',
-                        WebkitBackgroundClip: 'text', backgroundClip: 'text', color: 'transparent',
-                        filter: 'drop-shadow(0 6px 20px rgba(59,130,246,0.35))' }}>
-            QuantFlux
+    <div className="border-t border-white/10 bg-[rgba(255,255,255,0.025)]">
+      <div className="flex items-center gap-4 px-4 py-2.5">
+        <div className="flex items-center gap-2 shrink-0">
+          <CircleDot className="w-4 h-4 text-brand-300" />
+          <span className="text-[10px] font-bold uppercase tracking-[0.2em] text-white">Market Bias</span>
+        </div>
+        <div className="flex-1 flex items-center gap-3 min-w-0">
+          <span className="text-[10.5px] text-emerald-300 font-bold mono shrink-0">BULLS {p.toFixed(1)}%</span>
+          <div className="flex-1 flex rounded-md overflow-hidden h-2.5 border border-white/10 bg-black/30">
+            <div className="transition-all duration-700"
+                 style={{ width: `${p}%`, background: 'linear-gradient(90deg, #065f46, #10b981)' }} />
+            <div className="transition-all duration-700"
+                 style={{ width: `${bear}%`, background: 'linear-gradient(90deg, #ef4444, #7f1d1d)' }} />
           </div>
-          <div className={`${compact ? 'text-[10px]' : 'text-[11px] xl:text-[12px]'} uppercase tracking-[0.2em] text-gray-400 mt-0.5`}>
-            Automated Market Trading Platform
-          </div>
+          <span className="text-[10.5px] text-red-300 font-bold mono shrink-0">BEARS {bear.toFixed(1)}%</span>
+        </div>
+        <div className="shrink-0 flex items-center gap-2">
+          <span className={`text-[10.5px] font-bold uppercase tracking-[0.2em] ${biasCls}`}>{bias}</span>
+          <span className="hidden md:inline text-[10px] text-gray-500 border-l border-white/10 pl-3">
+            Sample · Real OI bias serves after sign-in
+          </span>
         </div>
       </div>
-      {!compact && (
-        <p className="text-sm text-gray-400 mt-3 max-w-lg leading-relaxed">
-          Multi-user automated strategies on NIFTY, BANKNIFTY and SENSEX — option-chain insight,
-          live risk fences, deep backtesting and paper-trading engines on one terminal.
-        </p>
-      )}
-    </div>
-  );
-}
-
-function KeyStats() {
-  const stats = [
-    { label: 'Instruments',   value: 'NIFTY · BNF · SENSEX', icon: BarChart3 },
-    { label: 'Engines',       value: '12 live strategies',   icon: Zap },
-    { label: 'Backtest span', value: '3 yrs · 1-min OHLC',   icon: LineChart },
-    { label: 'Risk fence',    value: 'per-account cap',      icon: ShieldCheck },
-  ];
-  return (
-    <div className="grid grid-cols-2 xl:grid-cols-4 gap-2.5">
-      {stats.map(({ label, value, icon: Icon }) => (
-        <div key={label}
-          className="rounded-xl px-3 py-2.5 bg-[rgba(255,255,255,0.04)] border border-[rgba(255,255,255,0.08)] backdrop-blur-md">
-          <div className="flex items-center gap-2 text-brand-300">
-            <Icon className="w-3.5 h-3.5" />
-            <span className="text-[9.5px] uppercase tracking-[0.18em] text-gray-400 font-semibold">{label}</span>
-          </div>
-          <div className="text-[12.5px] font-bold text-white mt-1">{value}</div>
-        </div>
-      ))}
     </div>
   );
 }
 
 /* ─────────────────────────────────────────────────────────────────────── */
-/*                 LIVE CANDLE SIMULATOR — the hero element                 */
+/*              LIVE CANDLE SIMULATOR (unchanged behaviour)                 */
 /* ─────────────────────────────────────────────────────────────────────── */
 
-const CANDLE_COUNT = 56;         // visible candles
-const TICK_MS = 120;             // sub-candle tick for live wick movement
-const CANDLE_MS = 1400;          // how often a new candle opens
-const START_PRICE = 25920;       // NIFTY-like
+const CANDLE_COUNT = 56;
+const TICK_MS = 120;
+const CANDLE_MS = 1400;
+const START_PRICE = 25920;
 
 function CandleSimulator() {
-  // Seed with 56 candles that already exist (random walk backwards).
   const [candles, setCandles] = useState(() => seedCandles(CANDLE_COUNT, START_PRICE));
   const [tick, setTick] = useState(0);
-  const candlesRef = useRef(candles);
-  candlesRef.current = candles;
 
-  // live sub-tick: nudges the last candle's close/hi/lo every TICK_MS
   useEffect(() => {
     const id = setInterval(() => {
       setCandles((cur) => {
@@ -411,7 +541,6 @@ function CandleSimulator() {
     return () => clearInterval(id);
   }, []);
 
-  // open a new candle every CANDLE_MS, drop the oldest
   useEffect(() => {
     const id = setInterval(() => {
       setCandles((cur) => {
@@ -420,10 +549,8 @@ function CandleSimulator() {
         const close = open + (Math.random() - 0.5) * 20;
         const high = Math.max(open, close) + Math.random() * 6;
         const low = Math.min(open, close) - Math.random() * 6;
-        const vol = Math.round(50 + Math.random() * 180);
-        const t = prev.t + 1;
         const next = cur.slice(-CANDLE_COUNT + 1);
-        next.push({ o: open, h: high, l: low, c: close, v: vol, t });
+        next.push({ o: open, h: high, l: low, c: close, v: Math.round(50 + Math.random() * 180), t: prev.t + 1 });
         return next;
       });
     }, CANDLE_MS);
@@ -441,27 +568,26 @@ function CandleSimulator() {
   const reds = candles.length - greens;
 
   return (
-    <div className="relative h-full rounded-2xl overflow-hidden border border-white/10
-                    bg-gradient-to-br from-[#0a0f24] via-[#07091a] to-[#030617]
-                    shadow-[0_20px_60px_-20px_rgba(0,0,0,0.6)] flex flex-col">
-      {/* header bar — like a broker's instrument strip */}
-      <div className="flex items-center justify-between px-4 py-2.5 border-b border-white/5 bg-[rgba(255,255,255,0.02)]">
+    <div className="h-full flex flex-col rounded-lg border border-white/10
+                    bg-gradient-to-br from-[#070b1c] via-[#050817] to-[#030510]
+                    overflow-hidden">
+      {/* instrument strip */}
+      <div className="flex items-center justify-between gap-4 px-3.5 py-2 border-b border-white/10 bg-[rgba(255,255,255,0.03)]">
         <div className="flex items-center gap-3">
-          <span className="flex items-center gap-1.5 text-[10px] font-semibold text-emerald-300">
+          <span className="flex items-center gap-1.5 text-[10px] font-bold text-emerald-300">
             <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse shadow-[0_0_8px_rgba(16,185,129,0.8)]" />
-            LIVE SIMULATION
+            LIVE SIM
           </span>
-          <span className="text-[10.5px] text-gray-500">QFX · 1m · {CANDLE_COUNT} bars</span>
+          <span className="text-[10.5px] text-gray-500 font-semibold">QFX · 1m · {CANDLE_COUNT} bars</span>
         </div>
-        <div className="flex items-center gap-4 mono text-[11px]">
-          <span className="text-gray-400">O <span className="text-white">{last.o.toFixed(2)}</span></span>
-          <span className="text-gray-400">H <span className="text-emerald-300">{high.toFixed(2)}</span></span>
-          <span className="text-gray-400">L <span className="text-red-300">{low.toFixed(2)}</span></span>
-          <span className="text-gray-400">C <span className={up ? 'text-emerald-300' : 'text-red-300'}>{last.c.toFixed(2)}</span></span>
+        <div className="hidden sm:flex items-center gap-3 mono text-[11px]">
+          <span className="text-gray-500">O <span className="text-white">{last.o.toFixed(2)}</span></span>
+          <span className="text-gray-500">H <span className="text-emerald-300">{high.toFixed(2)}</span></span>
+          <span className="text-gray-500">L <span className="text-red-300">{low.toFixed(2)}</span></span>
+          <span className="text-gray-500">C <span className={up ? 'text-emerald-300' : 'text-red-300'}>{last.c.toFixed(2)}</span></span>
         </div>
       </div>
-
-      {/* big current price */}
+      {/* big price */}
       <div className="flex items-end justify-between px-4 pt-3">
         <div>
           <div className="text-[10px] uppercase tracking-[0.25em] text-gray-500">QFX Index</div>
@@ -481,7 +607,6 @@ function CandleSimulator() {
           <span className="px-2 py-1 rounded bg-red-500/15 text-red-300 font-semibold">{reds} REDS</span>
         </div>
       </div>
-
       {/* chart */}
       <div className="flex-1 min-h-0 px-2 pb-2">
         <CandleChart candles={candles} tick={tick} />
@@ -491,8 +616,7 @@ function CandleSimulator() {
 }
 
 function seedCandles(n, start) {
-  const out = [];
-  let p = start;
+  const out = []; let p = start;
   for (let i = 0; i < n; i++) {
     const open = p;
     const close = open + (Math.random() - 0.5) * 24;
@@ -504,8 +628,7 @@ function seedCandles(n, start) {
   return out;
 }
 
-/** Render the candles as SVG. Responsive — uses ResizeObserver to size the viewBox. */
-function CandleChart({ candles, tick }) {
+function CandleChart({ candles }) {
   const wrapRef = useRef(null);
   const [size, setSize] = useState({ w: 800, h: 380 });
 
@@ -521,10 +644,10 @@ function CandleChart({ candles, tick }) {
     return () => ro.disconnect();
   }, []);
 
-  const padL = 44, padR = 60, padT = 14, padB = 44;
+  const padL = 44, padR = 60, padT = 14, padB = 20;
   const chartW = size.w - padL - padR;
   const chartH = size.h - padT - padB;
-  const volH = Math.round(chartH * 0.22);
+  const volH = Math.round(chartH * 0.20);
   const priceH = chartH - volH - 4;
 
   const vals = candles.flatMap((c) => [c.h, c.l]);
@@ -543,7 +666,6 @@ function CandleChart({ candles, tick }) {
 
   const last = candles[candles.length - 1];
 
-  // 20-SMA
   const smaWin = 20;
   const sma = candles.map((_, i) => {
     if (i < smaWin - 1) return null;
@@ -553,7 +675,6 @@ function CandleChart({ candles, tick }) {
   });
   const smaPath = sma.map((v, i) => (v == null ? '' : `${i === 0 || sma[i - 1] == null ? 'M' : 'L'}${x(i).toFixed(1)},${y(v).toFixed(1)}`)).join(' ');
 
-  // Y-axis ticks
   const ticks = 5;
   const yTicks = Array.from({ length: ticks + 1 }, (_, i) => lo + (i * (hi - lo)) / ticks);
 
@@ -570,23 +691,18 @@ function CandleChart({ candles, tick }) {
             <feMerge><feMergeNode in="g" /><feMergeNode in="SourceGraphic" /></feMerge>
           </filter>
         </defs>
-
-        {/* chart background */}
         <rect x={padL} y={padT} width={chartW} height={priceH} fill="url(#bgGlow)" opacity="0.5" />
-        {/* horizontal gridlines + y labels */}
         {yTicks.map((v, i) => (
           <g key={i}>
             <line x1={padL} x2={padL + chartW} y1={y(v)} y2={y(v)} stroke="rgba(148,163,184,0.09)" strokeWidth="1" />
             <text x={padL - 6} y={y(v) + 3} textAnchor="end" fontSize="10" fill="#64748b">{v.toFixed(2)}</text>
           </g>
         ))}
-        {/* SMA line */}
         {smaPath && <path d={smaPath} fill="none" stroke="#f59e0b" strokeWidth="1.3" opacity="0.85" />}
 
-        {/* candles + volume */}
         {candles.map((c, i) => {
-          const up = c.c >= c.o;
-          const color = up ? '#10b981' : '#ef4444';
+          const upc = c.c >= c.o;
+          const color = upc ? '#10b981' : '#ef4444';
           const bodyTop = y(Math.max(c.o, c.c));
           const bodyBot = y(Math.min(c.o, c.c));
           const h = Math.max(1, bodyBot - bodyTop);
@@ -595,7 +711,7 @@ function CandleChart({ candles, tick }) {
             <g key={i} filter={i === candles.length - 1 ? 'url(#candleGlow)' : undefined}>
               <line x1={cx} x2={cx} y1={y(c.h)} y2={y(c.l)} stroke={color} strokeWidth="1" opacity="0.9" />
               <rect x={cx - bw / 2} y={bodyTop} width={bw} height={h}
-                    fill={up ? 'rgba(16,185,129,0.85)' : 'rgba(239,68,68,0.85)'}
+                    fill={upc ? 'rgba(16,185,129,0.85)' : 'rgba(239,68,68,0.85)'}
                     stroke={color} strokeWidth="0.6" rx="0.8" />
               <rect x={cx - bw / 2} y={vy(c.v)} width={bw}
                     height={padT + priceH + 4 + volH - vy(c.v)}
@@ -603,22 +719,15 @@ function CandleChart({ candles, tick }) {
             </g>
           );
         })}
-
-        {/* current price line */}
         <line x1={padL} x2={padL + chartW} y1={y(last.c)} y2={y(last.c)}
               stroke={last.c >= last.o ? '#10b981' : '#ef4444'} strokeWidth="0.8"
               strokeDasharray="3 3" opacity="0.65" />
-        {/* current price pill on right */}
         <g transform={`translate(${padL + chartW + 4}, ${y(last.c) - 10})`}>
-          <rect width="50" height="20" rx="4"
-                fill={last.c >= last.o ? '#10b981' : '#ef4444'} />
+          <rect width="50" height="20" rx="4" fill={last.c >= last.o ? '#10b981' : '#ef4444'} />
           <text x="25" y="14" textAnchor="middle" fontSize="11" fontWeight="700" fill="#0b0b0b">
             {last.c.toFixed(2)}
           </text>
         </g>
-
-        {/* volume axis label */}
-        <text x={padL - 6} y={padT + priceH + 16} textAnchor="end" fontSize="9" fill="#475569">VOL</text>
         <line x1={padL} x2={padL + chartW} y1={padT + priceH + 4} y2={padT + priceH + 4}
               stroke="rgba(148,163,184,0.12)" strokeWidth="1" />
       </svg>
@@ -626,126 +735,11 @@ function CandleChart({ candles, tick }) {
   );
 }
 
-/* ─────────────────────────────────────────────────────────────────────── */
-/*                    Live indices ticker + sentiment                       */
-/* ─────────────────────────────────────────────────────────────────────── */
-
-function LiveIndicesTicker() {
-  const base = useMemo(() => ([
-    { key: 'NIFTY 50',    v: 25921.80, p: 0.79 },
-    { key: 'BANKNIFTY',   v: 64552.90, p: 1.07 },
-    { key: 'SENSEX',      v: 84605.19, p: 0.91 },
-    { key: 'FIN NIFTY',   v: 28920.05, p: 1.39 },
-    { key: 'MIDCAP SEL',  v: 14538.20, p: 0.47 },
-    { key: 'INDIA VIX',   v: 12.86,    p: -3.21 },
-  ]), []);
-  const [rows, setRows] = useState(base);
-  useEffect(() => {
-    const t = setInterval(() => {
-      setRows((cur) => cur.map((r, i) => {
-        const drift = Math.sin(Date.now() / (4000 + i * 700)) * 0.04;
-        return {
-          ...r,
-          v: Number((r.v * (1 + drift * 0.0002)).toFixed(2)),
-          p: Number((r.p + drift * 0.04).toFixed(2)),
-        };
-      }));
-    }, 1600);
-    return () => clearInterval(t);
-  }, []);
-  return (
-    <div className="glass-card p-3.5 relative overflow-hidden">
-      <div className="flex items-center justify-between mb-2.5">
-        <div className="flex items-center gap-2">
-          <Activity className="w-4 h-4 text-brand-300" />
-          <span className="text-[11.5px] font-bold uppercase tracking-wider text-white">Market Snapshot</span>
-        </div>
-        <span className="flex items-center gap-1.5 text-[9.5px] font-semibold text-amber-300">
-          <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse" />
-          SAMPLE
-        </span>
-      </div>
-      <div className="space-y-1.5">
-        {rows.map((r) => {
-          const up = r.p >= 0;
-          return (
-            <div key={r.key}
-              className="flex items-center justify-between gap-3 px-2.5 py-2 rounded-lg
-                         bg-[rgba(255,255,255,0.03)] border border-[rgba(255,255,255,0.06)]
-                         hover:bg-[rgba(255,255,255,0.06)] transition">
-              <div className="min-w-0">
-                <div className="text-[10.5px] font-semibold text-gray-300 truncate tracking-wide">{r.key}</div>
-                <div className="mono text-[13px] font-bold text-white tabular-nums">
-                  {r.v.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                </div>
-              </div>
-              <div className={`flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-bold mono
-                ${up ? 'bg-emerald-500/15 text-emerald-300' : 'bg-red-500/15 text-red-300'}`}>
-                {up ? <TrendingUp className="w-3 h-3" /> : <TrendingDown className="w-3 h-3" />}
-                {up ? '+' : ''}{r.p.toFixed(2)}%
-              </div>
-            </div>
-          );
-        })}
-      </div>
-      <div className="text-[10px] text-gray-500 mt-2.5 pt-2 border-t border-white/5 leading-snug">
-        Sample market view. Real-time quotes stream after you sign in.
-      </div>
-    </div>
-  );
-}
-
-/** Bull/Bear sentiment meter — animated split bar with large counts */
-function BullBearSentiment() {
-  const [p, setP] = useState(58); // % bullish
-  useEffect(() => {
-    const id = setInterval(() => {
-      setP((v) => {
-        const drift = (Math.random() - 0.5) * 3;
-        const next = Math.max(25, Math.min(80, v + drift));
-        return Number(next.toFixed(1));
-      });
-    }, 1500);
-    return () => clearInterval(id);
-  }, []);
-  const bear = Number((100 - p).toFixed(1));
-  const bias = p >= 55 ? 'Bullish' : p <= 45 ? 'Bearish' : 'Neutral';
-  const biasCls = p >= 55 ? 'text-emerald-300' : p <= 45 ? 'text-red-300' : 'text-amber-300';
-  return (
-    <div className="glass-card p-3.5 relative overflow-hidden">
-      <div className="flex items-center justify-between mb-3">
-        <div className="flex items-center gap-2">
-          <CircleDot className="w-4 h-4 text-brand-300" />
-          <span className="text-[11.5px] font-bold uppercase tracking-wider text-white">Market Bias</span>
-        </div>
-        <span className={`text-[10.5px] font-bold uppercase tracking-wider ${biasCls}`}>{bias}</span>
-      </div>
-      {/* split bar */}
-      <div className="flex rounded-md overflow-hidden h-9 border border-white/10">
-        <div className="relative flex items-center justify-start px-2.5"
-             style={{ width: `${p}%`, background: 'linear-gradient(90deg, #065f46, #10b981)' }}>
-          <span className="text-[11px] font-bold mono text-white">{p.toFixed(1)}%</span>
-        </div>
-        <div className="relative flex items-center justify-end px-2.5"
-             style={{ width: `${bear}%`, background: 'linear-gradient(90deg, #ef4444, #7f1d1d)' }}>
-          <span className="text-[11px] font-bold mono text-white">{bear.toFixed(1)}%</span>
-        </div>
-      </div>
-      <div className="flex justify-between text-[10px] text-gray-500 mt-1.5 px-0.5 uppercase tracking-wider">
-        <span>Bulls</span><span>Bears</span>
-      </div>
-      <div className="text-[10.5px] text-gray-500 mt-3 pt-2.5 border-t border-white/5 leading-snug">
-        Sentiment proxy — drifts every 1.5 s. Real-time OI bias is served after sign-in.
-      </div>
-    </div>
-  );
-}
-
-/* ── ambient backdrop: subtle grid + two glows. Deliberately understated. */
+/* ── subtle backdrop — kept but very understated now ─────────────────── */
 function AmbientBackdrop() {
   return (
     <>
-      <div className="absolute inset-0 opacity-[0.045] pointer-events-none"
+      <div className="absolute inset-0 opacity-[0.04] pointer-events-none"
         style={{ backgroundImage: 'linear-gradient(#fff 1px, transparent 1px), linear-gradient(90deg, #fff 1px, transparent 1px)',
                  backgroundSize: '56px 56px' }} />
       <div className="absolute -top-40 -left-24 w-[40rem] h-[40rem] rounded-full blur-3xl opacity-40 pointer-events-none"
