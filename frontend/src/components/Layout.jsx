@@ -1,4 +1,5 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { api } from '../api';
 import { useTheme } from '../ThemeContext';
@@ -93,6 +94,79 @@ const NAV = [
   { to: '/settings', icon: Settings, label: 'Settings' },
   { to: '/history', icon: History, label: 'Trade History' },
 ];
+
+/* ─────────────────────────────────────────────────────────────────────── */
+/*  Pro-polish helpers for the sidebar — tooltip + nav styling primitives    */
+/* ─────────────────────────────────────────────────────────────────────── */
+
+/** CollapsedTip — floating pill rendered in a portal, anchored to the right
+ *  of the wrapped element. Shows only when `enabled` (i.e. sidebar collapsed).
+ *  Uses fixed positioning + document.body portal so the sidebar's overflow
+ *  cannot clip it. Has a small arrow pointer back to the icon. */
+function CollapsedTip({ label, enabled, children }) {
+  const [pos, setPos] = useState(null);
+  const ref = useRef(null);
+  const show = () => {
+    if (!enabled) return;
+    const r = ref.current?.getBoundingClientRect();
+    if (!r) return;
+    setPos({ left: r.right + 10, top: r.top + r.height / 2 });
+  };
+  const hide = () => setPos(null);
+  // Re-hide if the user scrolls or resizes mid-hover
+  useEffect(() => {
+    if (!pos) return undefined;
+    window.addEventListener('scroll', hide, true);
+    window.addEventListener('resize', hide);
+    return () => { window.removeEventListener('scroll', hide, true); window.removeEventListener('resize', hide); };
+  }, [pos]);
+  return (
+    <>
+      <div ref={ref} onMouseEnter={show} onMouseLeave={hide} onFocus={show} onBlur={hide}>
+        {children}
+      </div>
+      {pos && enabled && createPortal(
+        <div className="fixed z-[100] pointer-events-none" style={{ left: pos.left, top: pos.top }}>
+          <div className="relative -translate-y-1/2 rounded-md border border-surface-3
+                          bg-surface-1 px-3 py-1.5 text-[12px] font-semibold text-white
+                          shadow-[0_10px_30px_rgba(0,0,0,0.5)] whitespace-nowrap">
+            {label}
+            <span className="absolute -left-[5px] top-1/2 -translate-y-1/2 w-2 h-2 rotate-45
+                             bg-surface-1 border-l border-b border-surface-3" />
+          </div>
+        </div>,
+        document.body,
+      )}
+    </>
+  );
+}
+
+/** SectionLabel — tiny uppercase group header shown in the expanded sidebar
+ *  to separate NAV zones. Produces zero UI when collapsed. */
+function SectionLabel({ children, collapsed }) {
+  if (collapsed) {
+    return <div className="mx-3 my-2 h-px bg-surface-3/60" aria-hidden="true" />;
+  }
+  return (
+    <div className="px-3 pt-4 pb-1.5 text-[9.5px] font-bold uppercase tracking-[0.2em] text-gray-500 select-none">
+      {children}
+    </div>
+  );
+}
+
+/** Icon chip — small rounded container around nav icons for a tactile pro feel.
+ *  Fills with brand tint when active, surface-3 when hovered, subtle when idle. */
+function IconChip({ children, active }) {
+  return (
+    <span className={`inline-flex items-center justify-center w-7 h-7 rounded-md shrink-0 transition-all duration-150 ${
+      active
+        ? 'bg-brand-500/20 text-brand-300 ring-1 ring-brand-400/30 shadow-[0_0_14px_rgba(59,130,246,0.25)]'
+        : 'bg-transparent text-gray-400 group-hover:bg-surface-3 group-hover:text-white'
+    }`}>
+      {children}
+    </span>
+  );
+}
 
 export default function Layout() {
   const [auth, setAuth] = useState({ authenticated: false, profile: null });
@@ -207,75 +281,119 @@ export default function Layout() {
           )}
         </div>
 
-        {/* Nav Links */}
-        <nav className="flex-1 py-4 px-2 space-y-1 overflow-y-auto">
-          {NAV.map((item) => {
+        {/* Nav Links — pro polish: left accent bar on active, icon chips,
+            custom floating tooltips when collapsed, soft section dividers. */}
+        <nav className="flex-1 py-3 px-2 space-y-0.5 overflow-y-auto qf-sidebar-scroll">
+          {NAV.map((item, idx) => {
             const Icon = item.icon;
+            // insert a subtle section label before the first group (Research)
+            // and before the "Portfolio" tail — purely visual, zero data change.
+            const sectionBefore =
+              item.label === 'Research'   ? 'Research & Strategies' :
+              item.label === 'Portfolio'  ? 'Account' : null;
+
             // Nested group (e.g. Research)
             if (item.children) {
               const groupActive = item.children.some((c) => location.pathname.startsWith(c.to));
               const open = openGroups[item.label] ?? groupActive;
               return (
-                <div key={item.label}>
-                  <button
-                    onClick={() => setOpenGroups((g) => ({ ...g, [item.label]: !open }))}
-                    title={collapsed ? item.label : undefined}
-                    aria-label={item.label}
-                    className={`w-full flex items-center gap-3 ${collapsed ? 'justify-center' : ''} px-3 py-2.5 rounded-lg transition-all duration-150 ${
-                      groupActive
-                        ? 'text-brand-400'
-                        : 'text-gray-400 hover:text-white hover:bg-surface-3'
-                    }`}
-                  >
-                    <Icon className="w-5 h-5 shrink-0" />
-                    {!collapsed && (
-                      <>
-                        <span className="font-medium text-sm flex-1 text-left">{item.label}</span>
-                        <ChevronDown className={`w-4 h-4 transition-transform ${open ? '' : '-rotate-90'}`} />
-                      </>
-                    )}
-                  </button>
+                <React.Fragment key={item.label}>
+                  {sectionBefore && <SectionLabel collapsed={collapsed}>{sectionBefore}</SectionLabel>}
+                  <CollapsedTip label={item.label} enabled={collapsed}>
+                    <button
+                      onClick={() => setOpenGroups((g) => ({ ...g, [item.label]: !open }))}
+                      aria-label={item.label}
+                      className={`group relative w-full flex items-center ${collapsed ? 'justify-center' : 'gap-2.5'}
+                                  px-2.5 py-2 rounded-lg transition-all duration-150
+                                  ${groupActive
+                                    ? 'text-white bg-brand-500/10'
+                                    : 'text-gray-400 hover:text-white hover:bg-surface-2'}`}
+                    >
+                      {groupActive && (
+                        <span aria-hidden="true"
+                          className="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-r-full
+                                     bg-gradient-to-b from-brand-400 to-brand-600 shadow-[0_0_8px_rgba(59,130,246,0.6)]" />
+                      )}
+                      <IconChip active={groupActive}>
+                        <Icon className="w-4 h-4" />
+                      </IconChip>
+                      {!collapsed && (
+                        <>
+                          <span className="font-semibold text-[13px] flex-1 text-left">{item.label}</span>
+                          <ChevronDown className={`w-3.5 h-3.5 text-gray-500 transition-transform ${open ? '' : '-rotate-90'}`} />
+                        </>
+                      )}
+                    </button>
+                  </CollapsedTip>
                   {!collapsed && open && (
-                    <div className="mt-1 ml-3 pl-3 border-l border-surface-3 space-y-1">
+                    <div className="mt-0.5 mb-1 ml-5 pl-3 border-l border-surface-3/70 space-y-0.5">
                       {item.children.map((c) => (
                         <NavLink
                           key={c.to}
                           to={c.to}
                           className={({ isActive }) =>
-                            `block px-3 py-2 rounded-lg text-sm transition-all duration-150 ${
+                            `relative block pl-3 pr-2 py-1.5 rounded-md text-[12.5px] transition-all duration-150 ${
                               isActive
-                                ? 'bg-brand-600/15 text-brand-400 border border-brand-500/20'
-                                : 'text-gray-400 hover:text-white hover:bg-surface-3 border border-transparent'
+                                ? 'text-brand-300 bg-brand-500/8 font-semibold'
+                                : 'text-gray-400 hover:text-white hover:bg-surface-2'
                             }`
                           }
                         >
-                          {c.label}
+                          {({ isActive }) => (
+                            <>
+                              {isActive && (
+                                <span aria-hidden="true"
+                                  className="absolute -left-[13px] top-1/2 -translate-y-1/2 w-1.5 h-1.5 rounded-full
+                                             bg-brand-400 shadow-[0_0_8px_rgba(59,130,246,0.7)]" />
+                              )}
+                              {c.label}
+                            </>
+                          )}
                         </NavLink>
                       ))}
                     </div>
                   )}
-                </div>
+                </React.Fragment>
               );
             }
             // Standard link
             return (
-              <NavLink
-                key={item.to}
-                to={item.to}
-                end={item.to === '/'}
-                title={collapsed ? item.label : undefined}
-                aria-label={item.label}
-                className={({ isActive }) =>
-                  `flex items-center gap-3 ${collapsed ? 'justify-center' : ''} px-3 py-2.5 rounded-lg transition-all duration-150 group ${
-                    isActive
-                      ? 'bg-brand-600/15 text-brand-400 border border-brand-500/20'
-                      : 'text-gray-400 hover:text-white hover:bg-surface-3 border border-transparent'
-                  }`
-                }
-              >
-                <Icon className="w-5 h-5 shrink-0" />
-                {!collapsed && <span className="font-medium text-sm">{item.label}</span>}
-              </NavLink>
+              <React.Fragment key={item.to}>
+                {sectionBefore && <SectionLabel collapsed={collapsed}>{sectionBefore}</SectionLabel>}
+                <CollapsedTip label={item.label} enabled={collapsed}>
+                  <NavLink
+                    to={item.to}
+                    end={item.to === '/'}
+                    aria-label={item.label}
+                    className={({ isActive }) =>
+                      `group relative flex items-center ${collapsed ? 'justify-center' : 'gap-2.5'}
+                        px-2.5 py-2 rounded-lg transition-all duration-150
+                        ${isActive
+                          ? 'text-white bg-brand-500/10'
+                          : 'text-gray-400 hover:text-white hover:bg-surface-2'}`
+                    }
+                  >
+                    {({ isActive }) => (
+                      <>
+                        {isActive && (
+                          <span aria-hidden="true"
+                            className="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-r-full
+                                       bg-gradient-to-b from-brand-400 to-brand-600
+                                       shadow-[0_0_8px_rgba(59,130,246,0.6)]" />
+                        )}
+                        <IconChip active={isActive}>
+                          <Icon className="w-4 h-4" />
+                        </IconChip>
+                        {!collapsed && (
+                          <span className={`font-semibold text-[13px] ${isActive ? 'text-white' : ''}`}>
+                            {item.label}
+                          </span>
+                        )}
+                      </>
+                    )}
+                  </NavLink>
+                </CollapsedTip>
+              </React.Fragment>
             );
           })}
         </nav>
@@ -283,11 +401,12 @@ export default function Layout() {
         {/* Auth + Collapse */}
         <div className="p-3 border-t border-surface-3 space-y-2">
           {auth.authenticated ? (
+            <CollapsedTip label={`Zerodha · ${auth.profile?.name || 'Connected'}`} enabled={collapsed}>
             <div
               className={`flex items-center ${collapsed ? 'justify-center' : 'gap-3 px-2'}`}
-              title={collapsed ? `Zerodha · ${auth.profile?.name || 'Connected'}` : undefined}
             >
-              <div className="w-8 h-8 rounded-full bg-green-500/20 flex items-center justify-center shrink-0">
+              <div className="w-8 h-8 rounded-full bg-green-500/20 flex items-center justify-center shrink-0
+                              ring-1 ring-green-500/30 shadow-[0_0_10px_rgba(16,185,129,0.25)]">
                 <Radio className="w-4 h-4 text-green-400" />
               </div>
               {!collapsed && (
@@ -304,59 +423,70 @@ export default function Layout() {
                 </button>
               )}
             </div>
+            </CollapsedTip>
           ) : (
-            <button
-              onClick={handleLogin}
-              title={collapsed ? 'Login to Zerodha' : undefined}
-              aria-label="Login to Zerodha"
-              className="flex items-center gap-2 w-full px-3 py-2 rounded-lg bg-brand-600 hover:bg-brand-700 text-white text-sm font-medium transition-colors justify-center"
-            >
-              <LogIn className="w-4 h-4" />
-              {!collapsed && 'Login to Zerodha'}
-            </button>
+            <CollapsedTip label="Login to Zerodha" enabled={collapsed}>
+              <button
+                onClick={handleLogin}
+                aria-label="Login to Zerodha"
+                className="flex items-center gap-2 w-full px-3 py-2 rounded-lg bg-brand-600 hover:bg-brand-700 text-white text-sm font-medium transition-colors justify-center shadow-[0_6px_16px_-4px_rgba(37,99,235,0.6)]"
+              >
+                <LogIn className="w-4 h-4" />
+                {!collapsed && 'Login to Zerodha'}
+              </button>
+            </CollapsedTip>
           )}
 
-          <button
-            onClick={() => setCollapsed(!collapsed)}
-            title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-            aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-            className="w-full flex items-center justify-center py-1.5 text-gray-500 hover:text-white transition-colors"
-          >
-            {collapsed ? <Menu className="w-4 h-4" /> : <ChevronLeft className="w-4 h-4" />}
-          </button>
+          <CollapsedTip label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'} enabled={collapsed}>
+            <button
+              onClick={() => setCollapsed(!collapsed)}
+              aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+              className="w-full flex items-center justify-center py-1.5 rounded-md text-gray-500 hover:text-white hover:bg-surface-2 transition-colors"
+            >
+              {collapsed ? <Menu className="w-4 h-4" /> : <ChevronLeft className="w-4 h-4" />}
+            </button>
+          </CollapsedTip>
         </div>
 
         {/* Theme toggle + User info (bottom of sidebar) */}
         <div className="px-3 pb-3 space-y-1">
           {/* Logged-in user identity */}
           {user && (
-            <div className={`flex items-center ${collapsed ? 'justify-center' : 'gap-2.5 px-3'} py-2 rounded-lg bg-surface-2 border border-surface-3 mb-2`}
-                 title={collapsed ? `${user.full_name || user.username}${user.email ? ` · ${user.email}` : ''}` : undefined}>
-              <div className="w-7 h-7 rounded-full bg-brand-500/20 flex items-center justify-center shrink-0">
-                <UserCircle className="w-4 h-4 text-brand-400" />
-              </div>
-              {!collapsed && (
-                <div className="flex-1 min-w-0">
-                  <p className="text-xs font-semibold text-white truncate">
-                    {user.full_name || user.username}
-                  </p>
-                  <p className="text-[10px] text-gray-500 truncate">{user.email || user.username}</p>
+            <CollapsedTip label={`${user.full_name || user.username}${user.email ? ` · ${user.email}` : ''}`} enabled={collapsed}>
+              <div className={`flex items-center ${collapsed ? 'justify-center' : 'gap-2.5 px-2.5'} py-2 rounded-lg
+                               bg-gradient-to-br from-surface-2 to-surface-1 border border-surface-3 mb-2
+                               shadow-[0_2px_6px_rgba(0,0,0,0.25)]`}>
+                <div className="w-8 h-8 rounded-full bg-gradient-to-br from-brand-500 to-brand-700 flex items-center justify-center shrink-0
+                                ring-2 ring-brand-500/20 shadow-[0_4px_12px_-2px_rgba(59,130,246,0.5)]">
+                  <span className="text-[13px] font-black text-white leading-none">
+                    {(user.full_name || user.username || '?').trim().charAt(0).toUpperCase()}
+                  </span>
                 </div>
-              )}
-            </div>
+                {!collapsed && (
+                  <div className="flex-1 min-w-0">
+                    <p className="text-[12.5px] font-bold text-white truncate leading-tight">
+                      {user.full_name || user.username}
+                    </p>
+                    <p className="text-[10px] text-gray-500 truncate leading-tight mt-0.5">{user.email || user.username}</p>
+                  </div>
+                )}
+              </div>
+            </CollapsedTip>
           )}
           {/* Replaces the old Dark Mode button in place — opens a pro theme picker
               popover with all palettes. Alt-click still flips dark/light fast. */}
           <ThemePicker collapsed={collapsed} />
-          <button
-            onClick={appLogout}
-            className={`w-full flex items-center ${collapsed ? 'justify-center' : 'gap-2.5 px-3'} py-2 rounded-lg
-              text-gray-500 hover:text-red-400 hover:bg-red-500/10 transition-colors`}
-            title="Sign out"
-          >
-            <Power className="w-4 h-4" />
-            {!collapsed && <span className="text-xs font-medium">Sign Out</span>}
-          </button>
+          <CollapsedTip label="Sign out" enabled={collapsed}>
+            <button
+              onClick={appLogout}
+              aria-label="Sign out"
+              className={`w-full flex items-center ${collapsed ? 'justify-center' : 'gap-2.5 px-3'} py-2 rounded-lg
+                text-gray-500 hover:text-red-300 hover:bg-red-500/10 transition-colors`}
+            >
+              <Power className="w-4 h-4" />
+              {!collapsed && <span className="text-xs font-semibold">Sign Out</span>}
+            </button>
+          </CollapsedTip>
         </div>
       </aside>
 

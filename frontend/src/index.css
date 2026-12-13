@@ -359,6 +359,17 @@ html.light .bg-brand-600\/15 { background-color: rgb(17 137 252 / 0.12); }
   to   { transform: translateX(0);    opacity: 1; }
 }
 
+/* ── Sidebar nav scrollbar — thinner, subtler than the default global style
+     and only inside the nav scroll container so other panes are unaffected. */
+.qf-sidebar-scroll::-webkit-scrollbar { width: 4px; }
+.qf-sidebar-scroll::-webkit-scrollbar-track { background: transparent; }
+.qf-sidebar-scroll::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.15);
+  border-radius: 2px;
+}
+.qf-sidebar-scroll::-webkit-scrollbar-thumb:hover { background: rgba(148, 163, 184, 0.3); }
+.qf-sidebar-scroll { scrollbar-width: thin; scrollbar-color: rgba(148,163,184,0.15) transparent; }
+
 /* ── Login force-dark scope ──
  * The Login page always renders with its curated dark palette, no matter which
  * theme the user picked for the authed app. These overrides use !important so
