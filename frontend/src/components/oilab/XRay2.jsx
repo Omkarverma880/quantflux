@@ -1474,6 +1474,7 @@ function Footprint({ indexKey }) {
 
 function Replay({ indexKey }) {
   const [sessions, setSessions] = useState([]);
+  const [sessionsLoaded, setSessionsLoaded] = useState(false);
   const [day, setDay] = useState('');
   const [data, setData] = useState(null);
   const [cursor, setCursor] = useState(0);
@@ -1483,14 +1484,19 @@ function Replay({ indexKey }) {
   const [err, setErr] = useState('');
   const timer = useRef(null);
 
-  useEffect(() => {
+  const loadSessions = useCallback(() => {
+    setSessionsLoaded(false);
     api.xray2ReplaySessions({ index: indexKey }).then((r) => {
       if (r?.status === 'ok') {
         setSessions(r.sessions || []);
         if (!day && r.sessions?.length) setDay(r.sessions[0].date);
+      } else if (r?.message) {
+        setErr(r.message);
       }
-    }).catch(() => {});
+    }).catch((e) => setErr(String(e?.message || e)))
+      .finally(() => setSessionsLoaded(true));
   }, [indexKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { loadSessions(); }, [loadSessions]);
 
   const load = useCallback(async () => {
     if (!day) return;
@@ -1518,24 +1524,41 @@ function Replay({ indexKey }) {
   const up_to = frames.slice(0, Math.max(1, cursor + 1));
   const cur = up_to[up_to.length - 1];
 
+  const noSessions = sessionsLoaded && sessions.length === 0;
   return (
     <div className="card !p-4 space-y-3">
       <div className="flex items-center justify-between flex-wrap gap-2">
         <div className="flex items-center gap-2 text-[13px] font-semibold text-gray-100">
           <PlayCircle className="w-4 h-4 text-brand-300" />Replay
+          <span className="text-[10.5px] text-gray-500">— {indexKey} recorded tape</span>
         </div>
         <div className="flex items-center gap-2">
-          <select className="input-field !py-1 !px-2 text-[12px]" value={day} onChange={(e) => setDay(e.target.value)}>
-            {sessions.length === 0 && <option value="">— pick a date —</option>}
+          <select className="input-field !py-1 !px-2 text-[12px]" value={day} onChange={(e) => setDay(e.target.value)}
+                  disabled={sessions.length === 0}>
+            {sessions.length === 0 && <option value="">
+              {sessionsLoaded ? '— no recorded sessions —' : 'loading…'}
+            </option>}
             {sessions.map((s) => <option key={s.date} value={s.date}>{s.date} · {s.minutes} min</option>)}
           </select>
-          <button onClick={load} disabled={busy || !day} className="btn-secondary !py-1.5 !px-2">
+          <button onClick={loadSessions} className="btn-secondary !py-1.5 !px-2" title="Refresh session list">
             <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
           </button>
         </div>
       </div>
       {err && <div className="text-[12px] text-red-400 flex items-start gap-1.5"><AlertTriangle className="w-3.5 h-3.5 mt-0.5" />{err}</div>}
-      {!data?.available ? (
+      {noSessions ? (
+        <div className="rounded-lg border border-amber-500/30 bg-amber-500/5 px-4 py-6 text-center space-y-2">
+          <AlertTriangle className="w-5 h-5 text-amber-400 mx-auto" />
+          <div className="text-[13px] font-semibold text-amber-200">No recorded sessions for {indexKey} yet</div>
+          <div className="text-[11.5px] text-gray-400 max-w-md mx-auto leading-relaxed">
+            The replay plays back the OI Lab's own recorded bias tape, which fills <b>only while the market is open and Zerodha is connected</b>.
+            Once a trading session records, it will appear here on the next load.
+          </div>
+          <div className="text-[10.5px] text-gray-500 pt-1">
+            Try another index (NIFTY / BANKNIFTY / SENSEX) via the top strip — tapes record per-index.
+          </div>
+        </div>
+      ) : !data?.available ? (
         <Empty>{data?.message || (busy ? 'Loading tape…' : 'Pick a recorded session above.')}</Empty>
       ) : (
         <>
@@ -1553,34 +1576,228 @@ function Replay({ indexKey }) {
             </select>
             <span className="text-[11.5px] text-gray-500 mono">{cursor + 1} / {frames.length}</span>
           </div>
-          {cur && (
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-              <Stat2 label="Time" value={cur.time} />
-              <Stat2 label="Score" value={isNum(cur.score) ? fmtNum(cur.score, 1) : '—'} sub={cur.label || ''} />
-              <Stat2 label="Spot" value={isNum(cur.spot) ? fmtNum(cur.spot, 2) : '—'}
-                sub={data.open ? `open ${fmtNum(data.open, 2)}` : ''} />
-              <Stat2 label="PCR / Pain" value={`${isNum(cur.pcr_oi) ? fmtNum(cur.pcr_oi, 2) : '—'} · ${isNum(cur.max_pain) ? fmtInt(cur.max_pain) : '—'}`} />
-            </div>
-          )}
-          <div style={{ width: '100%', height: 220 }}>
-            <ResponsiveContainer>
-              <ComposedChart data={up_to.map((f) => ({
-                time: f.time, score: f.score, spot: f.spot,
-              }))} margin={{ top: 10, right: 10, left: 0, bottom: 0 }}>
-                <CartesianGrid stroke="#232f43" strokeDasharray="3 3" />
-                <XAxis dataKey="time" tick={{ fontSize: 9, fill: '#6b7280' }} />
-                <YAxis yAxisId="s" tick={{ fontSize: 9, fill: '#9b59b6' }} domain={[-100, 100]} />
-                <YAxis yAxisId="p" orientation="right" tick={{ fontSize: 9, fill: '#3987e5' }} />
-                <Tooltip contentStyle={{ background: '#0b1220', border: '1px solid #232f43', fontSize: 12 }} />
-                <ReferenceLine y={0} yAxisId="s" stroke="#6b7280" />
-                <Area yAxisId="s" type="monotone" dataKey="score" stroke="#9b59b6" fill="#9b59b6" fillOpacity={0.15} />
-                <Line yAxisId="p" type="monotone" dataKey="spot" stroke="#3987e5" dot={false} strokeWidth={2} />
-              </ComposedChart>
-            </ResponsiveContainer>
+          <ReplaySessionSummary up_to={up_to} cur={cur} fullFrames={frames} />
+          <ReplayChart up_to={up_to} />
+          <ReplayInsights up_to={up_to} />
+          <div className="text-[10.5px] text-gray-500 italic border-t border-surface-3/60 pt-2 leading-relaxed">
+            <b>What this chart shows:</b> purple area = the OI Lab bias score through the day (left axis, −100 … +100).
+            Blue line = the index spot price at each minute (right axis, auto-scaled to the session's actual range so
+            the intraday move is visible). Dashed amber lines mark ±40 bias thresholds (strong bullish / bearish).
+            Dashed sky lines mark the session's open / running high / running low.
+            <br /><br />{data.note}
           </div>
-          <div className="text-[10.5px] text-gray-500 italic border-t border-surface-3/60 pt-2">{data.note}</div>
         </>
       )}
+    </div>
+  );
+}
+
+/* Session summary — four stat cells for the "up to cursor" window */
+function ReplaySessionSummary({ up_to, cur, fullFrames }) {
+  const spots = up_to.map((f) => f.spot).filter(isNum);
+  const scores = up_to.map((f) => f.score).filter(isNum);
+  if (!spots.length || !scores.length || !cur) return null;
+  const sessionOpen = spots[0];
+  const sessionHigh = Math.max(...spots);
+  const sessionLow = Math.min(...spots);
+  const sessionClose = cur.spot ?? spots[spots.length - 1];
+  const chg = sessionClose - sessionOpen;
+  const pct = (chg / sessionOpen) * 100;
+  const up = chg >= 0;
+  const highBar = up_to.find((f) => f.spot === sessionHigh);
+  const lowBar = up_to.find((f) => f.spot === sessionLow);
+  return (
+    <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
+      <div className="rounded border border-surface-3 bg-surface-2/60 px-2.5 py-1.5">
+        <div className="text-[9.5px] uppercase tracking-wider text-gray-500 font-semibold">Time · Score</div>
+        <div className="mono text-[14px] font-bold text-white">{cur.time}</div>
+        <div className="mono text-[12px] font-bold text-brand-300">
+          Score <span className="text-white">{isNum(cur.score) ? fmtNum(cur.score, 1) : '—'}</span>
+          {cur.label && <span className="text-[10px] text-gray-500 ml-1">· {cur.label}</span>}
+        </div>
+      </div>
+      <div className="rounded border border-brand-500/30 bg-brand-500/5 px-2.5 py-1.5">
+        <div className="text-[9.5px] uppercase tracking-wider text-brand-300 font-semibold">Spot</div>
+        <div className="mono text-[15px] font-bold text-white tabular-nums">{isNum(sessionClose) ? fmtNum(sessionClose, 2) : '—'}</div>
+        <div className={`text-[11px] mono font-bold ${up ? 'text-emerald-300' : 'text-red-300'}`}>
+          {up ? '+' : ''}{fmtNum(chg, 2)} ({up ? '+' : ''}{fmtNum(pct, 2)}%)
+        </div>
+      </div>
+      <div className="rounded border border-emerald-500/25 bg-emerald-500/5 px-2.5 py-1.5">
+        <div className="text-[9.5px] uppercase tracking-wider text-emerald-300 font-semibold">Session H / L (so far)</div>
+        <div className="mono text-[12.5px] font-bold text-emerald-300">
+          H {fmtNum(sessionHigh, 2)} <span className="text-[10px] text-gray-500 font-normal">· {highBar?.time || ''}</span>
+        </div>
+        <div className="mono text-[12.5px] font-bold text-red-300">
+          L {fmtNum(sessionLow, 2)} <span className="text-[10px] text-gray-500 font-normal">· {lowBar?.time || ''}</span>
+        </div>
+      </div>
+      <div className="rounded border border-amber-500/25 bg-amber-500/5 px-2.5 py-1.5">
+        <div className="text-[9.5px] uppercase tracking-wider text-amber-300 font-semibold">PCR · Max Pain · IV</div>
+        <div className="mono text-[12.5px] font-bold text-white">
+          PCR {isNum(cur.pcr_oi) ? fmtNum(cur.pcr_oi, 2) : '—'} · Pain {isNum(cur.max_pain) ? fmtInt(cur.max_pain) : '—'}
+        </div>
+        <div className="mono text-[11px] text-gray-300">
+          ATM IV {isNum(cur.atm_iv) ? `${fmtNum(cur.atm_iv, 1)}%` : '—'}
+          {isNum(cur.straddle) ? ` · Straddle ${fmtNum(cur.straddle, 0)}` : ''}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* Chart — proper spot auto-scale + threshold / session-H-L reference lines */
+function ReplayChart({ up_to }) {
+  const spots = up_to.map((f) => f.spot).filter(isNum);
+  const sessionOpen = spots[0];
+  const sessionHigh = Math.max(...spots);
+  const sessionLow = Math.min(...spots);
+  const pad = Math.max((sessionHigh - sessionLow) * 0.08, 3);
+  const spotDomain = spots.length ? [sessionLow - pad, sessionHigh + pad] : [0, 1];
+  const data = up_to.map((f) => ({ time: f.time, score: f.score, spot: f.spot }));
+  return (
+    <div style={{ width: '100%', height: 260 }}>
+      <ResponsiveContainer>
+        <ComposedChart data={data} margin={{ top: 14, right: 24, left: 0, bottom: 0 }}>
+          <CartesianGrid stroke="var(--chart-grid, #232f43)" strokeDasharray="3 3" />
+          <XAxis dataKey="time" tick={{ fontSize: 10, fill: 'var(--chart-axis, #9ca3af)' }} minTickGap={24} />
+          <YAxis yAxisId="s" tick={{ fontSize: 10, fill: '#a78bfa', fontWeight: 600 }}
+                 domain={[-100, 100]}
+                 label={{ value: 'SCORE', angle: -90, position: 'insideLeft',
+                          offset: 10, fill: '#a78bfa', fontSize: 10, fontWeight: 700 }} />
+          <YAxis yAxisId="p" orientation="right"
+                 tick={{ fontSize: 10, fill: '#60a5fa', fontWeight: 600 }}
+                 domain={spotDomain}
+                 tickFormatter={(v) => fmtInt(v)}
+                 label={{ value: 'SPOT', angle: 90, position: 'insideRight',
+                          offset: 10, fill: '#60a5fa', fontSize: 10, fontWeight: 700 }} />
+          <Tooltip content={<ReplayTooltip />} />
+          {/* Threshold references — score */}
+          <ReferenceLine y={0} yAxisId="s" stroke="rgba(148,163,184,0.5)" />
+          <ReferenceLine y={40} yAxisId="s" stroke="#f59e0b" strokeDasharray="4 3"
+                         label={{ value: '+40 strong bullish', position: 'insideTopLeft',
+                                  fill: '#f59e0b', fontSize: 9, dy: 2 }} />
+          <ReferenceLine y={-40} yAxisId="s" stroke="#f59e0b" strokeDasharray="4 3"
+                         label={{ value: '−40 strong bearish', position: 'insideBottomLeft',
+                                  fill: '#f59e0b', fontSize: 9, dy: -2 }} />
+          {/* Session open / H / L on the spot axis */}
+          {isNum(sessionOpen) && (
+            <ReferenceLine y={sessionOpen} yAxisId="p" stroke="#60a5fa" strokeDasharray="2 3" opacity={0.55}
+                           label={{ value: `OPEN ${fmtNum(sessionOpen, 0)}`, position: 'insideTopRight',
+                                    fill: '#60a5fa', fontSize: 9 }} />
+          )}
+          {isNum(sessionHigh) && (
+            <ReferenceLine y={sessionHigh} yAxisId="p" stroke="#10b981" strokeDasharray="2 3" opacity={0.55}
+                           label={{ value: `H ${fmtNum(sessionHigh, 0)}`, position: 'insideTopRight',
+                                    fill: '#10b981', fontSize: 9 }} />
+          )}
+          {isNum(sessionLow) && (
+            <ReferenceLine y={sessionLow} yAxisId="p" stroke="#ef4444" strokeDasharray="2 3" opacity={0.55}
+                           label={{ value: `L ${fmtNum(sessionLow, 0)}`, position: 'insideBottomRight',
+                                    fill: '#ef4444', fontSize: 9 }} />
+          )}
+          <Area yAxisId="s" type="monotone" dataKey="score"
+                stroke="#a78bfa" fill="#a78bfa" fillOpacity={0.18} strokeWidth={1.8}
+                isAnimationActive={false} />
+          <Line yAxisId="p" type="monotone" dataKey="spot" stroke="#60a5fa"
+                dot={false} strokeWidth={2.2} isAnimationActive={false} />
+        </ComposedChart>
+      </ResponsiveContainer>
+    </div>
+  );
+}
+
+function ReplayTooltip({ active, payload, label }) {
+  if (!active || !payload || !payload.length) return null;
+  const row = payload[0]?.payload || {};
+  return (
+    <div style={{ background: 'var(--chart-tooltip, #0b1220)', border: '2px solid var(--chart-grid, #334155)',
+                  borderRadius: 10, padding: '10px 12px', minWidth: 170,
+                  boxShadow: '0 10px 30px rgba(0,0,0,0.5)',
+                  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 12.5,
+                  color: 'var(--chart-tooltip-text, #f1f5f9)' }}>
+      <div style={{ fontWeight: 800, letterSpacing: 0.5, marginBottom: 6 }}>{label}</div>
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr auto', rowGap: 3, columnGap: 14 }}>
+        <span style={{ color: '#c4b5fd', fontWeight: 700 }}>● Score</span>
+        <span style={{ color: '#ede9fe', fontWeight: 800 }}>{isNum(row.score) ? fmtNum(row.score, 1) : '—'}</span>
+        <span style={{ color: '#93c5fd', fontWeight: 700 }}>● Spot</span>
+        <span style={{ color: '#dbeafe', fontWeight: 800 }}>{isNum(row.spot) ? fmtNum(row.spot, 2) : '—'}</span>
+      </div>
+    </div>
+  );
+}
+
+/* Replay insights — extremes + crossings + correlation for the window so far */
+function ReplayInsights({ up_to }) {
+  const n = up_to.length;
+  if (n < 5) return null;
+  const scores = up_to.map((f) => f.score).filter(isNum);
+  const spots = up_to.map((f) => f.spot).filter(isNum);
+  if (scores.length < 3 || spots.length < 3) return null;
+  const scoreMax = Math.max(...scores);
+  const scoreMin = Math.min(...scores);
+  const scoreMaxAt = up_to.find((f) => f.score === scoreMax)?.time;
+  const scoreMinAt = up_to.find((f) => f.score === scoreMin)?.time;
+
+  // Threshold crossings: count minute-boundaries where score crossed +40 up or −40 down
+  let bullCross = 0, bearCross = 0, flips = 0;
+  for (let i = 1; i < up_to.length; i++) {
+    const a = up_to[i - 1].score, b = up_to[i].score;
+    if (!isNum(a) || !isNum(b)) continue;
+    if (a < 40 && b >= 40) bullCross += 1;
+    if (a > -40 && b <= -40) bearCross += 1;
+    if ((a > 0 && b <= 0) || (a < 0 && b >= 0)) flips += 1;
+  }
+
+  // Correlation of per-minute CHANGES (more honest than levels for drifting series)
+  const pairs = [];
+  for (let i = 1; i < up_to.length; i++) {
+    const ds = (up_to[i].score ?? NaN) - (up_to[i - 1].score ?? NaN);
+    const dp = (up_to[i].spot  ?? NaN) - (up_to[i - 1].spot  ?? NaN);
+    if (Number.isFinite(ds) && Number.isFinite(dp)) pairs.push([ds, dp]);
+  }
+  let corr = null;
+  if (pairs.length >= 5) {
+    const mx = pairs.reduce((s, p) => s + p[0], 0) / pairs.length;
+    const my = pairs.reduce((s, p) => s + p[1], 0) / pairs.length;
+    let sxy = 0, sxx = 0, syy = 0;
+    for (const [x, y] of pairs) { sxy += (x - mx) * (y - my); sxx += (x - mx) ** 2; syy += (y - my) ** 2; }
+    if (sxx > 0 && syy > 0) corr = sxy / Math.sqrt(sxx * syy);
+  }
+
+  return (
+    <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
+      <div className="rounded border border-surface-3 bg-surface-2/40 px-2.5 py-1.5">
+        <div className="text-[9.5px] uppercase tracking-wider text-gray-500 font-semibold">Score Max</div>
+        <div className="mono text-[13px] font-bold text-emerald-300">+{fmtNum(scoreMax, 1)}</div>
+        <div className="text-[10px] text-gray-500">at {scoreMaxAt}</div>
+      </div>
+      <div className="rounded border border-surface-3 bg-surface-2/40 px-2.5 py-1.5">
+        <div className="text-[9.5px] uppercase tracking-wider text-gray-500 font-semibold">Score Min</div>
+        <div className="mono text-[13px] font-bold text-red-300">{fmtNum(scoreMin, 1)}</div>
+        <div className="text-[10px] text-gray-500">at {scoreMinAt}</div>
+      </div>
+      <div className="rounded border border-surface-3 bg-surface-2/40 px-2.5 py-1.5">
+        <div className="text-[9.5px] uppercase tracking-wider text-gray-500 font-semibold">Threshold crosses</div>
+        <div className="mono text-[11.5px] font-bold">
+          <span className="text-emerald-300">↑+40 × {bullCross}</span>
+          <span className="text-gray-500"> · </span>
+          <span className="text-red-300">↓−40 × {bearCross}</span>
+        </div>
+        <div className="text-[10px] text-gray-500">sign flips · {flips}</div>
+      </div>
+      <div className="rounded border border-surface-3 bg-surface-2/40 px-2.5 py-1.5">
+        <div className="text-[9.5px] uppercase tracking-wider text-gray-500 font-semibold">Score ↔ Spot</div>
+        <div className="mono text-[13px] font-bold text-white">
+          r = {corr == null ? '—' : fmtNum(corr, 2)}
+        </div>
+        <div className="text-[10px] text-gray-500">
+          {corr == null ? 'not enough data' :
+            Math.abs(corr) >= 0.5 ? (corr > 0 ? 'moved WITH spot' : 'moved AGAINST spot') :
+            Math.abs(corr) >= 0.25 ? (corr > 0 ? 'weakly with spot' : 'weakly against') :
+            'uncorrelated this session'}
+        </div>
+      </div>
     </div>
   );
 }
@@ -1590,17 +1807,38 @@ function Replay({ indexKey }) {
 export default function XRay2({ snap }) {
   const [strike, setStrike] = useState(null);
   const [plus, setPlus] = useState('');
+  const plusRef = useRef(null);
+  // When a user toggles Patterns / Footprint / Replay on, scroll the newly
+  // opened panel into view. Otherwise it appears at the bottom of the (long)
+  // page and users think "nothing happened".
+  useEffect(() => {
+    if (!plus) return;
+    const t = setTimeout(() => {
+      if (plusRef.current) {
+        plusRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    }, 50);
+    return () => clearTimeout(t);
+  }, [plus]);
+
   if (!snap) return null;
   const spot = snap.spot;
   const indexKey = snap.index || snap.label || 'NIFTY';
-  const Btn = ({ id, lbl, Icon }) => (
-    <button onClick={() => setPlus((p) => p === id ? '' : id)}
-      className={`px-3 py-1.5 rounded-md text-[12.5px] flex items-center gap-1.5 border transition ${
-        plus === id ? 'border-brand-500/60 bg-brand-500/15 text-brand-300'
-          : 'border-surface-3 text-gray-400 hover:text-white'}`}>
-      <Icon className="w-3.5 h-3.5" />{lbl}
-    </button>
-  );
+  const Btn = ({ id, lbl, Icon }) => {
+    const active = plus === id;
+    return (
+      <button onClick={() => setPlus((p) => p === id ? '' : id)}
+        aria-pressed={active}
+        title={active ? `Close ${lbl}` : `Open ${lbl}`}
+        className={`px-3 py-1.5 rounded-md text-[12.5px] flex items-center gap-1.5 border-2 transition ${
+          active
+            ? 'border-brand-400 bg-brand-500/25 text-white shadow-[0_0_16px_rgba(59,130,246,0.35)]'
+            : 'border-surface-3 text-gray-400 hover:text-white hover:border-brand-500/40'}`}>
+        <Icon className={`w-3.5 h-3.5 ${active ? 'text-brand-300' : ''}`} />{lbl}
+        {active && <span className="w-1.5 h-1.5 rounded-full bg-brand-300 animate-pulse" />}
+      </button>
+    );
+  };
   return (
     <div className="space-y-4">
       <div className="rounded-lg border border-brand-500/30 bg-brand-500/5 px-3 py-2 text-[12px] text-gray-300 flex items-start gap-2">
@@ -1656,9 +1894,13 @@ export default function XRay2({ snap }) {
         <PinRiskRadar snap={snap} />
       </div>
 
-      {plus === 'patterns' && <PatternScanner indexKey={indexKey} />}
-      {plus === 'footprint' && <Footprint indexKey={indexKey} />}
-      {plus === 'replay' && <Replay indexKey={indexKey} />}
+      {plus && (
+        <div ref={plusRef} className="scroll-mt-4">
+          {plus === 'patterns' && <PatternScanner indexKey={indexKey} />}
+          {plus === 'footprint' && <Footprint indexKey={indexKey} />}
+          {plus === 'replay' && <Replay indexKey={indexKey} />}
+        </div>
+      )}
     </div>
   );
 }
