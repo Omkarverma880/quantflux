@@ -766,53 +766,79 @@ function MaxPainGravity({ snap }) {
   const absDiff = Math.abs(diff);
   const pullUp = diff > 0;
   const sigmaOf = isNum(straddle) && straddle > 0 ? absDiff / straddle : null;
-  // position marker inside the meter: -1 (max down) ... 0 (spot) ... +1 (max up)
+  // Meter: spot fixed at center, max pain slides left (bearish pull) / right (bullish).
   const halfWidth = isNum(straddle) ? straddle * 2 : Math.max(absDiff * 1.5, 200);
   const pos = Math.max(-1, Math.min(1, diff / halfWidth));
-  const markerLeft = 50 + pos * 50;
+  const mpLeft = 50 + pos * 50;
   const strength = (
     absDiff < 20 ? 'MINIMAL' :
     sigmaOf == null ? 'ACTIVE' :
     sigmaOf < 0.25 ? 'LIGHT' :
     sigmaOf < 0.75 ? 'MODERATE' : 'STRONG');
+  const strengthCls = strength === 'STRONG' ? 'bg-amber-500/20 text-amber-300'
+    : strength === 'MODERATE' ? 'bg-sky-500/20 text-sky-300'
+    : 'bg-surface-3 text-gray-400';
   return (
-    <div className="card !p-4 space-y-2.5">
+    <div className="card !p-4 space-y-3">
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-2 text-[13px] font-semibold text-gray-100">
           <Target className="w-4 h-4 text-brand-300" />Max Pain Gravity
-          <Tip text="Max pain is where option WRITERS make maximum profit at expiry; price tends to drift toward it, especially into expiry day. The tilt meter shows pull magnitude vs ATM straddle." />
+          <Tip text="Max pain is where option WRITERS make maximum profit at expiry; price tends to drift toward it, especially into expiry day. Spot is fixed at the centre of the meter; the amber dot slides to show where max pain sits relative to spot." />
         </div>
-        <span className={`text-[10px] uppercase tracking-wider font-bold px-1.5 py-0.5 rounded
-          ${strength === 'STRONG' ? 'bg-amber-500/20 text-amber-300'
-            : strength === 'MODERATE' ? 'bg-sky-500/20 text-sky-300'
-            : 'bg-surface-3 text-gray-400'}`}>
+        <span className={`text-[10px] uppercase tracking-wider font-bold px-1.5 py-0.5 rounded ${strengthCls}`}>
           {strength}
         </span>
       </div>
-      <div className="relative h-10 rounded-lg bg-gradient-to-r from-red-500/10 via-surface-2 to-emerald-500/10
-                      border border-surface-3 overflow-visible">
-        {/* center tick = max pain */}
-        <div className="absolute top-0 bottom-0 left-1/2 w-px bg-amber-400/70" />
-        <div className="absolute -top-4 left-1/2 -translate-x-1/2 text-[9.5px] uppercase tracking-wider text-amber-300 font-bold">Max Pain</div>
-        <div className="absolute -bottom-4 left-1/2 -translate-x-1/2 mono text-[11px] text-amber-300 font-bold">{fmtInt(mp)}</div>
-        {/* spot marker */}
-        <div className="absolute top-0 bottom-0 w-[3px] rounded bg-brand-300 shadow-[0_0_10px_rgba(96,165,250,0.6)] transition-all"
-             style={{ left: `calc(${markerLeft}% - 1.5px)` }} />
-        <div className="absolute -top-4 text-[9.5px] text-brand-300 font-bold uppercase tracking-wider"
-             style={{ left: `${markerLeft}%`, transform: 'translateX(-50%)' }}>Spot</div>
-        <div className="absolute -bottom-4 mono text-[11px] text-brand-300 font-bold"
-             style={{ left: `${markerLeft}%`, transform: 'translateX(-50%)' }}>{fmtNum(spot, 2)}</div>
+
+      {/* Two clear chips — labels never collide because they're in their own cells */}
+      <div className="grid grid-cols-2 gap-2">
+        <div className="rounded-lg border border-brand-500/30 bg-brand-500/5 px-2.5 py-1.5">
+          <div className="text-[9.5px] uppercase tracking-wider text-brand-300 font-semibold">Spot</div>
+          <div className="mono text-[15px] font-bold text-white tabular-nums">{fmtNum(spot, 2)}</div>
+        </div>
+        <div className="rounded-lg border border-amber-500/30 bg-amber-500/5 px-2.5 py-1.5">
+          <div className="text-[9.5px] uppercase tracking-wider text-amber-300 font-semibold">Max Pain</div>
+          <div className="mono text-[15px] font-bold text-white tabular-nums">{fmtInt(mp)}</div>
+        </div>
       </div>
-      <div className="pt-5 flex items-center justify-between gap-2 text-[11.5px]">
-        <span className="text-gray-400">
-          Pull: <span className={`font-bold mono ${pullUp ? 'text-emerald-300' : 'text-red-300'}`}>
-            {pullUp ? '↑' : '↓'} {fmtNum(absDiff, 2)} pts
+
+      {/* Meter — purely visual, no text labels inside to collide */}
+      <div className="relative h-6 rounded-full bg-gradient-to-r from-red-500/15 via-surface-3 to-emerald-500/15
+                      border border-surface-3 overflow-visible">
+        {/* bear/bull hint labels on the extremes */}
+        <span className="absolute -top-4 left-0 text-[9px] uppercase tracking-wider text-red-400/70 font-semibold">bear</span>
+        <span className="absolute -top-4 right-0 text-[9px] uppercase tracking-wider text-emerald-400/70 font-semibold">bull</span>
+
+        {/* SPOT marker (always center) */}
+        <div className="absolute inset-y-0 left-1/2 -translate-x-1/2 flex items-center">
+          <div className="w-[3px] h-full rounded bg-brand-300 shadow-[0_0_10px_rgba(96,165,250,0.6)]" />
+        </div>
+
+        {/* MAX PAIN dot — slides to represent its offset from spot */}
+        <div className="absolute top-1/2 -translate-y-1/2 transition-all"
+             style={{ left: `${mpLeft}%`, transform: 'translate(-50%, -50%)' }}>
+          <div className="w-3.5 h-3.5 rounded-full bg-amber-400 shadow-[0_0_12px_rgba(251,191,36,0.75)] ring-2 ring-amber-300/40" />
+        </div>
+      </div>
+
+      {/* Pull summary — big and readable */}
+      <div className="flex items-center justify-between gap-2 pt-1">
+        <div className="flex items-center gap-1.5 text-[13px]">
+          <span className="text-[10.5px] uppercase tracking-wider text-gray-500 font-semibold">Pull</span>
+          <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[12px] font-bold mono
+            ${pullUp ? 'bg-emerald-500/15 text-emerald-300' : 'bg-red-500/15 text-red-300'}`}>
+            {pullUp ? <TrendingUp className="w-3 h-3" /> : <TrendingDown className="w-3 h-3" />}
+            {fmtNum(absDiff, 2)} pts
           </span>
-          {sigmaOf != null && <span className="text-gray-500 ml-1">({fmtNum(sigmaOf, 2)}σ of straddle)</span>}
-        </span>
-        <span className="text-[10.5px] text-gray-500">
-          {pullUp ? 'Writers defend higher close' : 'Writers defend lower close'}
-        </span>
+          {sigmaOf != null && (
+            <span className="text-[10.5px] text-gray-500 mono">({fmtNum(sigmaOf, 2)}σ)</span>
+          )}
+        </div>
+      </div>
+      <div className="text-[11px] text-gray-400 border-t border-surface-3/60 pt-2">
+        {pullUp
+          ? `Writers defend a higher close — drift bias is UPWARD toward ${fmtInt(mp)}.`
+          : `Writers defend a lower close — drift bias is DOWNWARD toward ${fmtInt(mp)}.`}
       </div>
     </div>
   );
