@@ -157,15 +157,24 @@ export default function Scalper({ active = false }) {
 
   // Switch one index between paper and live. Live asks first, and the dialog is explicit
   // that live broker orders are NOT wired in this version — the engine keeps executing
-  // in paper even when mode=live is saved, so nothing can be silently sent to a broker.
+  // Live now places real broker orders when the three app gates are clear.
+  // Switching to live always asks first and names the index, so another one is never
+  // changed by accident.
   const switchMode = async (idx, mode) => {
     if (mode === 'live') {
       const ok = window.confirm(
         `Switch ${idx} to LIVE?\n\n`
-        + 'LIVE is persisted as your intent for this index, BUT live broker orders are '
-        + 'not wired in this version. The Scalper engine still executes signals as paper '
-        + 'until a live order path is added — nothing will be sent to Zerodha from here.\n\n'
-        + 'OK to set the live preference anyway?',
+        + `From the next confirmed ${idx} signal, the Scalper will place a REAL `
+        + 'MARKET BUY on your broker for the ATM/ITM option (1 lot) and a MARKET SELL '
+        + 'on exit (score reversal / SL / TGT / max hold / EOD).\n\n'
+        + 'LIVE is sent only when:\n'
+        + '  • TRADING_ENABLED is on\n'
+        + '  • the app is NOT in global paper mode\n'
+        + '  • the risk fence is clear\n'
+        + 'If any gate fails, the trade falls back to paper automatically and the reason '
+        + 'is written to the trade audit — nothing is silently placed.\n\n'
+        + `Only ${idx} changes — other indices keep their own mode. ${idx} stays LIVE `
+        + 'until you switch it back.',
       );
       if (!ok) return;
     }
@@ -187,12 +196,13 @@ export default function Scalper({ active = false }) {
 
   return (
     <div className="space-y-4">
-      {/* Top banner — PAPER + source note */}
+      {/* Top banner — paper/live note + data source */}
       <div className="rounded-lg border border-brand-500/30 bg-brand-500/5 px-3 py-2 text-[12px] text-gray-300 flex items-start gap-2">
         <Zap className="w-4 h-4 text-brand-300 mt-0.5 shrink-0" />
         <div>
-          <b className="text-brand-300">Scalper · PAPER TRADING MODE</b> — consumes scores recorded by the OI Lab bias tape. No live broker orders are placed by this tool.
-          Index price (recorded by the tape) is used as the execution reference — clearly labelled as INDEX price throughout, not futures. This tool does not alter the OI Lab's score generation.
+          <b className="text-brand-300">Scalper · Paper by default</b> — consumes scores recorded by the OI Lab bias tape.
+          An index set to LIVE places a real MARKET BUY for the ATM/ITM option via your broker on the next confirmed signal
+          (same three app gates as Auto Trade). This tool does not alter the OI Lab's score generation.
         </div>
       </div>
 
@@ -255,12 +265,13 @@ function Desk({ d, reload, switchMode, toggleRunning, busy }) {
   return (
     <div className="space-y-4">
       {liveIdx.length > 0 && (
-        <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[12.5px] text-amber-200 flex items-start gap-2">
+        <div className="rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-[12.5px] text-red-200 flex items-start gap-2">
           <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" />
           <div>
-            <b>{liveIdx.join(' and ')} {liveIdx.length > 1 ? 'are' : 'is'} set to LIVE</b>,
-            but live broker orders are not wired in this version — signals continue to execute as paper here, by design.
-            {d.live_note ? ` ${d.live_note}` : ''}
+            <b>{liveIdx.join(' and ')} {liveIdx.length > 1 ? 'are' : 'is'} armed for LIVE</b> — on the next confirmed
+            signal the Scalper will place a MARKET BUY for the ATM/ITM option via your broker. All three app gates
+            (TRADING_ENABLED, not in global paper mode, risk fence clear) must pass at the moment of entry; if any
+            fails the trade falls back to paper and the reason is logged in the trade audit.
           </div>
         </div>
       )}

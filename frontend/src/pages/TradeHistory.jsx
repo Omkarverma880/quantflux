@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useMemo, useState, useEffect } from 'react';
 import { api } from '../api';
 import {
   History,
@@ -11,6 +11,9 @@ import {
   IndianRupee,
   Filter,
   X,
+  ChevronDown,
+  ChevronRight,
+  BarChart3,
 } from 'lucide-react';
 
 const DEFAULT_STATUS_FILTER = 'COMPLETE';
@@ -169,6 +172,11 @@ export default function TradeHistory() {
   const [loading, setLoading] = useState(true);
   const [statusFilter, setStatusFilter] = useState(DEFAULT_STATUS_FILTER);
   const [sideFilter, setSideFilter] = useState(DEFAULT_SIDE_FILTER);
+  // Collapsed day-rows — keyed by date. Days are OPEN by default when their
+  // trade count is small (≤ 5 filled orders) OR they're today; otherwise they
+  // collapse so a 50-day history doesn't flood the viewport.
+  const [collapsed, setCollapsed] = useState({});
+  const toggleDay = (d) => setCollapsed((c) => ({ ...c, [d]: !c[d] }));
 
   const filterOrders = (orders) => orders.filter(
     (o) => matchesStatus(o, statusFilter) && (sideFilter === 'ALL' || o.transaction_type === sideFilter),
@@ -203,6 +211,47 @@ export default function TradeHistory() {
   const totalOrders = history.reduce((s, d) => s + (d.orders?.length || 0), 0);
   const visibleOrders = history.reduce((s, d) => s + filterOrders(d.orders || []).length, 0);
 
+  // ── Analytics across the whole history ─────────────────────────────
+  const analytics = useMemo(() => {
+    let days = 0, filled = 0, buyVal = 0, sellVal = 0, winDays = 0, lossDays = 0;
+    let bestDay = null, worstDay = null, totalPnl = 0;
+    const perDay = [];
+    for (const d of history) {
+      const s = computeDaySummary(d.orders || []);
+      if (s.filledCount === 0) continue;
+      days += 1;
+      filled += s.filledCount;
+      buyVal += s.totalBuyValue;
+      sellVal += s.totalSellValue;
+      totalPnl += s.pnl;
+      if (s.pnl > 0) winDays += 1;
+      else if (s.pnl < 0) lossDays += 1;
+      perDay.push({ date: d.date, pnl: s.pnl });
+      if (!bestDay || s.pnl > bestDay.pnl) bestDay = { date: d.date, pnl: s.pnl };
+      if (!worstDay || s.pnl < worstDay.pnl) worstDay = { date: d.date, pnl: s.pnl };
+    }
+    const winRate = days > 0 ? (winDays / days) * 100 : null;
+    return { days, filled, buyVal, sellVal, totalPnl, winDays, lossDays, bestDay, worstDay, winRate, perDay };
+  }, [history]);
+
+  // Default-collapse the OLDER days with many orders. Keep today + recent
+  // small-trade days open. Users can click to flip either way.
+  useEffect(() => {
+    if (!history.length) return;
+    setCollapsed((cur) => {
+      const next = { ...cur };
+      history.forEach((d, idx) => {
+        if (next[d.date] !== undefined) return;    // respect existing user choice
+        const isToday = d.date === today;
+        const count = (d.orders || []).length;
+        // open: today, OR first 3 days of history, OR small days (<= 5 orders)
+        const open = isToday || idx < 3 || count <= 5;
+        next[d.date] = !open;
+      });
+      return next;
+    });
+  }, [history]);     // eslint-disable-line react-hooks/exhaustive-deps
+
   const chipClass = (active) => `px-2.5 py-1 rounded-md text-xs font-medium border transition-colors ${
     active
       ? 'bg-brand-500/20 text-brand-400 border-brand-500/40'
@@ -226,6 +275,77 @@ export default function TradeHistory() {
           Refresh
         </button>
       </div>
+
+      {/* Analytics summary — one glance view of all history */}
+      {!loading && analytics.days > 0 && (
+        <div className="card">
+          <div className="flex items-center gap-2 mb-3">
+            <BarChart3 className="w-4 h-4 text-brand-400" />
+            <h3 className="text-sm font-semibold text-white">Analytics across {analytics.days} trading day{analytics.days === 1 ? '' : 's'}</h3>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+            <div className="bg-surface-2 rounded-lg px-3 py-2">
+              <p className="text-[10.5px] text-gray-500 uppercase tracking-wide">Net P&L</p>
+              <div className={`mono text-lg font-bold ${analytics.totalPnl >= 0 ? 'text-green-400' : 'text-red-400'}`}>
+                {analytics.totalPnl >= 0 ? '+' : ''}₹{analytics.totalPnl.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              </div>
+              <p className="text-[10px] text-gray-600">realised</p>
+            </div>
+            <div className="bg-surface-2 rounded-lg px-3 py-2">
+              <p className="text-[10.5px] text-gray-500 uppercase tracking-wide">Win Rate</p>
+              <div className="mono text-lg font-bold text-white">
+                {analytics.winRate == null ? '—' : `${analytics.winRate.toFixed(0)}%`}
+              </div>
+              <p className="text-[10px] text-gray-600">
+                <span className="text-green-400">{analytics.winDays}W</span> · <span className="text-red-400">{analytics.lossDays}L</span>
+              </p>
+            </div>
+            <div className="bg-surface-2 rounded-lg px-3 py-2">
+              <p className="text-[10.5px] text-gray-500 uppercase tracking-wide">Fills</p>
+              <div className="mono text-lg font-bold text-white">{analytics.filled.toLocaleString('en-IN')}</div>
+              <p className="text-[10px] text-gray-600">completed orders</p>
+            </div>
+            <div className="bg-surface-2 rounded-lg px-3 py-2">
+              <p className="text-[10.5px] text-gray-500 uppercase tracking-wide">Traded</p>
+              <div className="mono text-sm font-bold text-white">
+                ₹{(analytics.buyVal + analytics.sellVal).toLocaleString('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}
+              </div>
+              <p className="text-[10px] text-gray-600">buy + sell value</p>
+            </div>
+            <div className="bg-surface-2 rounded-lg px-3 py-2">
+              <p className="text-[10.5px] text-gray-500 uppercase tracking-wide">Best Day</p>
+              <div className="mono text-sm font-bold text-green-400">
+                {analytics.bestDay ? `+₹${analytics.bestDay.pnl.toLocaleString('en-IN', { maximumFractionDigits: 0 })}` : '—'}
+              </div>
+              <p className="text-[10px] text-gray-600">{analytics.bestDay?.date || ''}</p>
+            </div>
+            <div className="bg-surface-2 rounded-lg px-3 py-2">
+              <p className="text-[10.5px] text-gray-500 uppercase tracking-wide">Worst Day</p>
+              <div className="mono text-sm font-bold text-red-400">
+                {analytics.worstDay ? `₹${analytics.worstDay.pnl.toLocaleString('en-IN', { maximumFractionDigits: 0 })}` : '—'}
+              </div>
+              <p className="text-[10px] text-gray-600">{analytics.worstDay?.date || ''}</p>
+            </div>
+          </div>
+          {/* Compact per-day P&L strip — pure CSS, no chart library needed */}
+          {analytics.perDay.length > 1 && (
+            <div className="mt-3 pt-3 border-t border-surface-3">
+              <p className="text-[10.5px] text-gray-500 uppercase tracking-wide mb-2">Per-day P&L (newest first)</p>
+              <div className="flex items-end gap-0.5 h-10">
+                {analytics.perDay.map((d) => {
+                  const mag = Math.max(Math.abs(analytics.bestDay?.pnl || 0), Math.abs(analytics.worstDay?.pnl || 0), 1);
+                  const h = Math.max(2, Math.min(100, (Math.abs(d.pnl) / mag) * 100));
+                  return (
+                    <div key={d.date} title={`${d.date}: ${d.pnl >= 0 ? '+' : ''}₹${d.pnl.toFixed(2)}`}
+                      className={`flex-1 min-w-[4px] rounded-sm ${d.pnl >= 0 ? 'bg-green-500/60 hover:bg-green-400' : 'bg-red-500/60 hover:bg-red-400'}`}
+                      style={{ height: `${h}%` }} />
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Filters */}
       <div className="card flex flex-wrap items-center gap-x-6 gap-y-3 py-3">
@@ -285,11 +405,15 @@ export default function TradeHistory() {
           const visible = filterOrders(orders);
           if (visible.length === 0) return null;
 
+          const isCollapsed = !!collapsed[day.date];
           return (
             <div key={day.date} className={`card space-y-3 ${isToday ? 'border border-brand-500/30' : ''}`}>
-              {/* Date header */}
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
+              {/* Date header — click anywhere on it to collapse/expand */}
+              <button type="button" onClick={() => toggleDay(day.date)}
+                className="w-full flex items-center justify-between gap-3 text-left group">
+                <div className="flex items-center gap-2 flex-wrap">
+                  {isCollapsed ? <ChevronRight className="w-4 h-4 text-gray-500 group-hover:text-brand-400" />
+                    : <ChevronDown className="w-4 h-4 text-gray-500 group-hover:text-brand-400" />}
                   <Calendar className={`w-4 h-4 ${isToday ? 'text-brand-400' : 'text-gray-500'}`} />
                   <h3 className="font-semibold text-white">
                     {isToday ? 'Today' : day.date}
@@ -300,10 +424,20 @@ export default function TradeHistory() {
                     {completedOrders.length !== orders.length && ` (${completedOrders.length} filled)`}
                   </span>
                 </div>
-              </div>
+                {/* Compact day summary visible even when collapsed */}
+                {summary.filledCount > 0 && (
+                  <div className="flex items-center gap-3 text-xs">
+                    <span className={`inline-flex items-center gap-1 mono font-bold ${summary.pnl >= 0 ? 'text-green-400' : 'text-red-400'}`}>
+                      {summary.pnl >= 0 ? <TrendingUp className="w-3 h-3" /> : <TrendingDown className="w-3 h-3" />}
+                      {summary.pnl >= 0 ? '+' : ''}₹{summary.pnl.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    </span>
+                    <span className="text-gray-500">· {summary.filledCount} filled</span>
+                  </div>
+                )}
+              </button>
 
-              {/* Day P&L Summary */}
-              {summary.filledCount > 0 && (
+              {/* Day P&L Summary — hidden when collapsed */}
+              {!isCollapsed && summary.filledCount > 0 && (
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                   <div className="bg-surface-2 rounded-lg px-4 py-2.5">
                     <p className="text-[11px] text-gray-500 uppercase tracking-wide mb-0.5">Buy Value</p>
@@ -349,7 +483,8 @@ export default function TradeHistory() {
                 </div>
               )}
 
-              {/* Orders table */}
+              {/* Orders table — collapsed with the day */}
+              {!isCollapsed && (
               <div className="overflow-x-auto">
                 <table className="w-full">
                   <thead>
@@ -405,6 +540,7 @@ export default function TradeHistory() {
                   </tbody>
                 </table>
               </div>
+              )}
             </div>
           );
         })

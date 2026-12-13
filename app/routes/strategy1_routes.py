@@ -245,10 +245,21 @@ async def get_trade_history(user_id: int = Depends(login_required), db: Session 
     except Exception as e:
         logger.debug(f"history: live order pull failed (non-fatal): {e}")
 
-    # 2) Read full history back from DB
+    # 2) Persist OI Auto Trade positions into order_history (paper + live).
+    #    Idempotent upsert by order_id. This is the ONE place that writes OI
+    #    Auto Trade trades to the history table, so aged-out live orders AND
+    #    every paper trade become permanent DB rows that survive restart.
+    try:
+        n = _upsert_oi_autotrade_into_history(db, user_id)
+        if n:
+            logger.debug(f"history: upserted {n} oi-autotrade rows into order_history")
+    except Exception as e:
+        logger.debug(f"history: oi autotrade upsert skipped (non-fatal): {e}")
+
+    # 3) Read full history back from DB (now includes OI Auto Trade rows)
     history = _load_order_history_from_db(db, user_id)
 
-    # 3) Merge legacy JSON-file rows for any dates not already in DB,
+    # 4) Merge legacy JSON-file rows for any dates not already in DB,
     #    AND drop any individual order_ids that already exist in the DB
     #    (prevents the same order showing up under both its real date
     #    and a mis-bucketed date during the heal transition).
@@ -267,7 +278,6 @@ async def get_trade_history(user_id: int = Depends(login_required), db: Session 
                 continue
             if d in existing_dates:
                 continue
-            # Filter out duplicates by order_id before appending.
             filtered = [
                 o for o in (day.get("orders") or [])
                 if o.get("order_id") not in existing_oids
@@ -290,6 +300,12 @@ async def get_trade_history(user_id: int = Depends(login_required), db: Session 
     except Exception as e:
         logger.debug(f"history: oi autotrade labels skipped (non-fatal): {e}")
 
+    # Final sort: days newest-first, orders within each day earliest-first (so
+    # entry → exit reads naturally even when both are synthesized).
+    for day in history:
+        orders = day.get("orders") or []
+        orders.sort(key=lambda o: o.get("time") or "")
+        day["orders"] = orders
     history.sort(key=lambda d: d.get("date", ""), reverse=True)
     return history
 
@@ -550,6 +566,171 @@ def _load_order_history_from_db(db: Session, user_id: int) -> list:
             "product": r.product or "",
         })
     return [{"date": d, "orders": orders} for d, orders in grouped.items()]
+
+
+def _upsert_oi_autotrade_into_history(db: Session, user_id: int) -> int:
+    """Permanently persist every OI Auto Trade position as 1-2 rows in the
+    ``order_history`` table. Idempotent — upserts keyed by ``order_id``.
+
+    This REPLACES the old synthesize-on-read merger. Writing to the DB means:
+      · once a position's entry/exit is in order_history, it STAYS there
+      · Zerodha aging a row out of the orderbook cannot erase it
+      · no stale 'OPEN' row can survive next to a real 'COMPLETE' one
+      · the Trade History page reads one unified table — no dedup contortions
+
+    For LIVE positions, we prefer the real broker ``order_id`` when present so
+    the upsert collides-then-updates the row Zerodha already inserted; if the
+    row isn't there, we insert a fresh one with the broker order_id.
+
+    For PAPER positions, we use a stable synthetic id ``OIAT-P-<pos_id>-ENT/EXT``.
+
+    Returns the number of rows inserted or updated.
+    """
+    try:
+        from core.models import OIAutoPosition
+    except Exception:
+        return 0
+    try:
+        rows = db.execute(
+            select(OIAutoPosition).where(OIAutoPosition.user_id == user_id)
+        ).scalars().all()
+    except Exception as exc:
+        logger.debug(f"history: oi-autotrade read failed (non-fatal): {exc}")
+        return 0
+    if not rows:
+        return 0
+
+    # Pre-fetch any order_history rows we might collide with, keyed by order_id.
+    ids_to_check: list[str] = []
+    for p in rows:
+        if p.entry_order_id:
+            ids_to_check.append(str(p.entry_order_id))
+        if p.exit_order_id:
+            ids_to_check.append(str(p.exit_order_id))
+        # Also seed synthetic IDs so repeat runs update the same row
+        ids_to_check.append(f"OIAT-P-{p.id}-ENT")
+        ids_to_check.append(f"OIAT-P-{p.id}-EXT")
+    existing: dict[str, OrderHistory] = {}
+    if ids_to_check:
+        try:
+            for r in db.execute(
+                select(OrderHistory).where(
+                    OrderHistory.user_id == user_id,
+                    OrderHistory.order_id.in_(ids_to_check),
+                )
+            ).scalars().all():
+                if r.order_id:
+                    existing[r.order_id] = r
+        except Exception as exc:
+            logger.debug(f"history: oi-autotrade existing lookup failed (non-fatal): {exc}")
+
+    upserts = 0
+    for p in rows:
+        mode = (p.mode or 'paper').lower()
+        is_live = mode == 'live'
+        tag_prefix = 'OIB' if is_live else 'OIBP'
+        qty = int(p.qty or (int(p.lots or 1) * int(p.lot_size or 1)))
+        symbol = p.tradingsymbol or ''
+        exch = p.exchange or 'NFO'
+
+        # ── Entry (BUY) ────────────────────────────────────────────
+        entry_dt = p.entry_time or (p.updated_at if p.state in ('OPEN', 'CLOSED', 'EXIT_PENDING') else None)
+        if entry_dt:
+            buy_oid = (p.entry_order_id or f'OIAT-P-{p.id}-ENT')
+            price = float(p.entry_price or 0)
+            tag = (p.entry_tag or f'{tag_prefix}{p.id}')
+            row = existing.get(buy_oid)
+            if row is None:
+                row = OrderHistory(
+                    user_id=user_id,
+                    order_date=entry_dt.date(),
+                    order_time=entry_dt,
+                    tradingsymbol=symbol,
+                    exchange=exch,
+                    transaction_type='BUY',
+                    quantity=qty,
+                    price=price,
+                    average_price=price,
+                    status='COMPLETE' if price > 0 else 'OPEN',
+                    order_id=buy_oid,
+                    tag=tag,
+                    order_type='MARKET',
+                    product='NRML',
+                    extra={'source': 'oi_autotrade', 'mode': mode,
+                           'position_id': p.id, 'index': p.index_key, 'side': p.side},
+                )
+                db.add(row)
+                upserts += 1
+            else:
+                # Refresh price / status / tag so it always reflects the latest
+                # known state of the position. Never move the date — the broker
+                # orderbook row (if any) carries the authoritative date already.
+                if price > 0 and (row.average_price or 0) == 0:
+                    row.average_price = price
+                    row.price = row.price or price
+                if (row.status or '').upper() in ('', 'OPEN', 'PENDING') and price > 0:
+                    row.status = 'COMPLETE'
+                if not row.tag:
+                    row.tag = tag
+                if 'source' not in (row.extra or {}):
+                    row.extra = {**(row.extra or {}), 'source': 'oi_autotrade',
+                                 'mode': mode, 'position_id': p.id,
+                                 'index': p.index_key, 'side': p.side}
+                upserts += 1
+
+        # ── Exit (SELL) ────────────────────────────────────────────
+        if p.state == 'CLOSED' and (p.exit_time or p.exit_price):
+            exit_dt = p.exit_time or p.updated_at
+            if not exit_dt:
+                continue
+            sell_oid = (p.exit_order_id or f'OIAT-P-{p.id}-EXT')
+            price = float(p.exit_price or 0)
+            tag = p.exit_reason or 'TARGET'
+            row = existing.get(sell_oid)
+            if row is None:
+                row = OrderHistory(
+                    user_id=user_id,
+                    order_date=exit_dt.date(),
+                    order_time=exit_dt,
+                    tradingsymbol=symbol,
+                    exchange=exch,
+                    transaction_type='SELL',
+                    quantity=qty,
+                    price=price,
+                    average_price=price,
+                    status='COMPLETE',
+                    order_id=sell_oid,
+                    tag=tag,
+                    order_type='MARKET',
+                    product='NRML',
+                    extra={'source': 'oi_autotrade', 'mode': mode,
+                           'position_id': p.id, 'index': p.index_key, 'side': p.side,
+                           'exit_reason': p.exit_reason,
+                           'realised_pnl': float(p.realised_pnl) if p.realised_pnl is not None else None},
+                )
+                db.add(row)
+                upserts += 1
+            else:
+                if price > 0 and (row.average_price or 0) == 0:
+                    row.average_price = price
+                    row.price = row.price or price
+                if (row.status or '').upper() in ('', 'OPEN', 'PENDING') and price > 0:
+                    row.status = 'COMPLETE'
+                if not row.tag or row.tag == row.order_id:
+                    row.tag = tag
+                if 'source' not in (row.extra or {}):
+                    row.extra = {**(row.extra or {}), 'source': 'oi_autotrade',
+                                 'mode': mode, 'position_id': p.id,
+                                 'index': p.index_key, 'side': p.side,
+                                 'exit_reason': p.exit_reason}
+                upserts += 1
+    try:
+        db.commit()
+    except Exception as e:
+        db.rollback()
+        logger.error(f"history: oi-autotrade upsert commit failed: {e}")
+        return 0
+    return upserts
 
 
 def _load_order_history_legacy() -> list:

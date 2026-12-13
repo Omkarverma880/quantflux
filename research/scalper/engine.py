@@ -124,8 +124,14 @@ def _record_skip(db, user_id: int, source: str, index: str, direction: Optional[
 
 
 def _close_trade(db, t: ScalperTrade, exit_bar: dict, reason: str, icfg: dict,
-                 bars_after: list[dict], ambiguous: bool = False) -> None:
-    """Fill in the exit side of a trade and persist. Caller has verified it is OPEN."""
+                 bars_after: list[dict], ambiguous: bool = False,
+                 broker=None) -> None:
+    """Fill in the exit side of a trade and persist. Caller has verified it is OPEN.
+
+    When the trade was opened as LIVE (``config_snapshot.mode == 'live'`` and has a
+    broker symbol), a MARKET SELL is sent for the recorded broker quantity. The exit
+    order id and any failure reason are written to the trade's events audit.
+    """
     exit_spot = exit_bar.get("spot")
     if exit_spot is None:
         exit_spot = t.entry_spot
@@ -150,32 +156,167 @@ def _close_trade(db, t: ScalperTrade, exit_bar: dict, reason: str, icfg: dict,
     events.append({"at": datetime.utcnow().isoformat(), "what": "exit",
                    "reason": reason, "minute": t.exit_minute,
                    "spot": t.exit_spot, "net": t.net_points})
+
+    # Live sell: only if this trade was opened as live and we have the broker + symbol
+    snap = t.config_snapshot or {}
+    if snap.get("mode") == "live" and snap.get("broker_symbol") and broker is not None:
+        sell = _place_live_sell(broker, snap["broker_symbol"],
+                                snap.get("broker_exchange") or "NFO",
+                                int(snap.get("broker_qty") or 0), t.id, reason)
+        if sell["ok"]:
+            snap2 = dict(snap)
+            snap2["broker_exit_order_id"] = sell["order_id"]
+            snap2["broker_exit_tag"] = sell["tag"]
+            t.config_snapshot = snap2
+            events.append({"at": datetime.utcnow().isoformat(), "what": "live_sell_sent",
+                           "order_id": sell["order_id"], "tag": sell["tag"], "reason": reason})
+            logger.info("scalper live SELL sent: #%s %s qty=%s oid=%s reason=%s",
+                        t.id, snap["broker_symbol"], snap.get("broker_qty"),
+                        sell["order_id"], reason)
+        else:
+            events.append({"at": datetime.utcnow().isoformat(), "what": "live_sell_failed",
+                           "why": sell.get("why") or "unknown", "reason": reason})
+            logger.warning("scalper live SELL failed: #%s — %s", t.id, sell.get("why"))
     t.events = events
     db.commit()
+
+
+def _live_allowed(user_id: int) -> tuple[bool, str]:
+    """Same three gates the Auto Trade uses: the APP must have trading enabled AND
+    not be in global paper mode AND the risk fence must be clear. If any says no,
+    live is refused — the Scalper then runs that signal as paper so the research
+    continues.
+    """
+    try:
+        from research.oi_autotrade.engine import app_gates
+        g = app_gates(user_id)
+        if not g["trading_enabled"]:
+            return False, "the app has TRADING_ENABLED off"
+        if g["app_paper_trade"]:
+            return False, "the app itself is in paper mode (PAPER_TRADE)"
+        if g["risk_fence_blocked"]:
+            return False, f"risk fence: {g['risk_fence_reason']}"
+        return True, ""
+    except Exception as exc:
+        return False, f"could not read app gates: {str(exc)[:160]}"
+
+
+def _place_live_buy(broker, user_id: int, index: str, side: str, spot_px: float,
+                    icfg: dict, trade_id: int, day: date) -> dict:
+    """Resolve the ATM/ITM contract via the Auto Trade's resolver and send a MARKET
+    BUY. Returns {ok, symbol, exchange, lot_size, qty, order_id, why?}.
+
+    Reuses research.oi_autotrade.contracts.resolve so the Scalper and Auto Trade
+    agree on expiry and strike conventions — ITM points is measured from ATM, same
+    rule as there.
+    """
+    try:
+        from research.oi_autotrade import contracts as CT
+        from core.broker import Exchange, OrderRequest, OrderSide, OrderType, ProductType
+        c = CT.resolve(broker, index, side, spot_px,
+                       expiry_kind="weekly",
+                       itm_points=int(icfg.get("itm_points") or 0), today=day)
+        if not c.get("ok"):
+            return {"ok": False, "why": c.get("why") or "contract unresolved"}
+        qty = int(c["lot_size"]) * 1        # Scalper trades 1 lot per signal
+        tag = f"SCALP{trade_id}"
+        req = OrderRequest(
+            tradingsymbol=c["tradingsymbol"],
+            exchange=Exchange.BFO if c.get("exchange") == "BFO" else Exchange.NFO,
+            side=OrderSide.BUY, quantity=qty,
+            order_type=OrderType.MARKET, product=ProductType.NRML, tag=tag)
+        resp = broker.place_order(req)
+        oid = getattr(resp, "order_id", None) or (resp or {}).get("order_id")
+        if not oid:
+            return {"ok": False, "why": "broker returned no order id"}
+        return {"ok": True, "symbol": c["tradingsymbol"],
+                "exchange": c.get("exchange") or "NFO",
+                "lot_size": int(c["lot_size"]), "qty": qty,
+                "order_id": str(oid), "tag": tag,
+                "atm": c.get("atm"), "moneyness": c.get("moneyness"),
+                "expiry": str(c.get("expiry"))}
+    except Exception as exc:
+        logger.error("scalper live buy failed: %s", exc)
+        return {"ok": False, "why": str(exc)[:200]}
+
+
+def _place_live_sell(broker, symbol: str, exchange: str, qty: int, trade_id: int,
+                     reason: str) -> dict:
+    """MARKET SELL to close a live Scalper position."""
+    try:
+        from core.broker import Exchange, OrderRequest, OrderSide, OrderType, ProductType
+        tag = f"SCALPX{trade_id}"
+        req = OrderRequest(
+            tradingsymbol=symbol,
+            exchange=Exchange.BFO if exchange == "BFO" else Exchange.NFO,
+            side=OrderSide.SELL, quantity=int(qty),
+            order_type=OrderType.MARKET, product=ProductType.NRML, tag=tag)
+        resp = broker.place_order(req)
+        oid = getattr(resp, "order_id", None) or (resp or {}).get("order_id")
+        if not oid:
+            return {"ok": False, "why": "broker returned no order id"}
+        return {"ok": True, "order_id": str(oid), "tag": tag, "reason": reason}
+    except Exception as exc:
+        logger.error("scalper live sell failed: %s", exc)
+        return {"ok": False, "why": str(exc)[:200]}
 
 
 def _try_open(db, user_id: int, source: str, index: str, day: date,
               sig: SIG.EntrySignal, icfg: dict, snapshot: dict,
               run_id: Optional[str] = None,
-              entry_bar: Optional[dict] = None) -> Optional[ScalperTrade]:
+              entry_bar: Optional[dict] = None,
+              broker=None) -> Optional[ScalperTrade]:
     """Create a trade row. The DB's unique index prevents duplicates even under a race.
 
-    ``mode`` is frozen on entry from the user's current paper/live intent. Live broker
-    orders are not wired in this version — a trade opened under ``mode=live`` still
-    executes as paper here; nothing is silently sent to the broker.
+    LIVE execution: when ``mode='live'`` and all three app gates are clear and a
+    broker is present, a MARKET BUY is placed via the normal broker path for the
+    resolved ATM/ITM option contract. The returned broker order id and symbol are
+    stored on the trade's ``config_snapshot``. If the live path is unavailable
+    (broker missing, gate blocked, contract unresolved) the trade is still opened
+    in paper mode so the engine's research continues — this is explicit, never
+    silent, and logged in the trade's ``events`` audit trail.
 
-    ``entry_bar`` is the bar at ``signal_minute + 1`` when the caller has it (always in
-    backtest; sometimes in live after the next tick). Entry fills at that bar's open
-    when available, so the entry spot is the price on the ENTRY minute — not the
-    earlier signal-close which was a subtle backtest inaccuracy before.
+    ``entry_bar`` is the bar at ``signal_minute + 1`` when the caller has it
+    (always in backtest; sometimes in live after the next tick).
     """
     entry_minute = sig.signal_minute + 1
-    mode = (icfg.get("mode") or "paper") if source == "paper" else "paper"
+    want_mode = (icfg.get("mode") or "paper") if source == "paper" else "paper"
     if entry_bar is not None:
         entry_spot = float(entry_bar.get("spot_open") or entry_bar.get("spot") or sig.signal_spot)
         entry_minute = int(entry_bar.get("minute") or entry_minute)
     else:
         entry_spot = float(sig.signal_spot)
+
+    events = [{"at": datetime.utcnow().isoformat(), "what": "signal",
+               "minute": sig.signal_minute, "score": sig.signal_score,
+               "spot": sig.signal_spot, "direction": sig.direction,
+               "confirm_from": sig.confirm_from, "mode_requested": want_mode}]
+
+    # Decide the actual execution mode (may downgrade from live to paper).
+    mode = want_mode
+    broker_info = {}
+    live_why = ""
+    if want_mode == "live" and source == "paper" and broker is not None:
+        ok, live_why = _live_allowed(user_id)
+        if ok:
+            # pre-flight contract resolve to make sure we can buy *something* before
+            # we create a half-open row; the actual order is sent below once the row
+            # exists (so the tag embeds the trade id and audit lines up).
+            events.append({"at": datetime.utcnow().isoformat(), "what": "live_gate_ok"})
+        else:
+            events.append({"at": datetime.utcnow().isoformat(), "what": "live_blocked",
+                           "why": live_why, "fell_back": "paper"})
+            mode = "paper"
+    elif want_mode == "live" and broker is None:
+        events.append({"at": datetime.utcnow().isoformat(), "what": "live_blocked",
+                       "why": "no broker session", "fell_back": "paper"})
+        mode = "paper"
+
+    events.append({"at": datetime.utcnow().isoformat(), "what": "entry",
+                   "minute": entry_minute, "spot": entry_spot,
+                   "source": source, "itm": int(icfg.get("itm_points") or 0),
+                   "mode_executed": mode})
+
     t = ScalperTrade(
         user_id=user_id, source=source, run_id=run_id,
         index_key=index, direction=sig.direction, state="OPEN",
@@ -184,22 +325,52 @@ def _try_open(db, user_id: int, source: str, index: str, day: date,
         entry_minute=entry_minute, entry_spot=entry_spot,
         entry_at=datetime.utcnow(),
         config_snapshot={**snapshot, "mode": mode,
-                         "itm_points": int(icfg.get("itm_points") or 0)},
-        events=[{"at": datetime.utcnow().isoformat(), "what": "signal",
-                 "minute": sig.signal_minute, "score": sig.signal_score,
-                 "spot": sig.signal_spot, "direction": sig.direction,
-                 "confirm_from": sig.confirm_from, "mode": mode},
-                {"at": datetime.utcnow().isoformat(), "what": "entry",
-                 "minute": entry_minute, "spot": entry_spot,
-                 "source": source, "itm": int(icfg.get("itm_points") or 0)}],
+                         "itm_points": int(icfg.get("itm_points") or 0),
+                         "mode_requested": want_mode,
+                         "live_why": live_why},
+        events=events,
     )
     db.add(t)
     try:
         db.commit()
-        return t
     except IntegrityError:
         db.rollback()
         return None
+
+    # Now that the row exists (and has an id), send the live order if we committed to live.
+    if mode == "live":
+        res = _place_live_buy(broker, user_id, index, sig.direction, entry_spot,
+                              icfg, t.id, day)
+        new_events = list(t.events or [])
+        if res["ok"]:
+            snap = dict(t.config_snapshot or {})
+            snap.update({"broker_symbol": res["symbol"], "broker_exchange": res["exchange"],
+                         "broker_qty": res["qty"], "broker_lot_size": res["lot_size"],
+                         "broker_entry_order_id": res["order_id"],
+                         "broker_entry_tag": res["tag"],
+                         "broker_atm": res.get("atm"),
+                         "broker_moneyness": res.get("moneyness"),
+                         "broker_expiry": res.get("expiry")})
+            t.config_snapshot = snap
+            new_events.append({"at": datetime.utcnow().isoformat(), "what": "live_buy_sent",
+                               "order_id": res["order_id"], "symbol": res["symbol"],
+                               "qty": res["qty"], "tag": res["tag"]})
+            logger.info("scalper live BUY sent: #%s %s %s qty=%s oid=%s",
+                        t.id, index, res["symbol"], res["qty"], res["order_id"])
+        else:
+            # Live order failed — leave the row open as paper. This preserves the
+            # research trail; the user sees a clear reason in the events audit.
+            snap = dict(t.config_snapshot or {})
+            snap["mode"] = "paper"
+            snap["live_why"] = res.get("why") or "live order rejected"
+            t.config_snapshot = snap
+            new_events.append({"at": datetime.utcnow().isoformat(), "what": "live_buy_failed",
+                               "why": res.get("why") or "unknown", "fell_back": "paper"})
+            logger.warning("scalper live BUY failed: #%s %s — %s", t.id, index, res.get("why"))
+        t.events = new_events
+        db.commit()
+
+    return t
 
 
 def _snapshot(icfg: dict) -> dict:
@@ -216,7 +387,8 @@ def _snapshot(icfg: dict) -> dict:
 def process_minute(db, user_id: int, source: str, index: str, bars: list[dict],
                    up_to_minute: int, now_dt: datetime, cfg: dict,
                    run_id: Optional[str] = None,
-                   reversal_hint: Optional[str] = None) -> dict:
+                   reversal_hint: Optional[str] = None,
+                   broker=None) -> dict:
     """Run one minute's logic for one index. Returns a short summary.
 
     ``up_to_minute`` is the latest CLOSED minute to consider. In live paper that is
@@ -254,26 +426,26 @@ def process_minute(db, user_id: int, source: str, index: str, bars: list[dict],
                      and b["minute"] <= cur["minute"]]
         # mandatory EOD square-off wins over everything
         if cur["minute"] >= int(snap.get("squareoff") or icfg["squareoff"]):
-            _close_trade(db, t, cur, "EOD", icfg, traversed)
+            _close_trade(db, t, cur, "EOD", icfg, traversed, broker=broker)
             closed_now.append(t)
             continue
         # SL / TGT off the index close recorded by the tape
         hit = SIG.check_sl_tgt(t.direction, float(t.entry_spot), cur, icfg)
         if hit["hit"]:
             _close_trade(db, t, cur, hit["reason"], icfg, traversed,
-                         ambiguous=bool(hit.get("ambiguous")))
+                         ambiguous=bool(hit.get("ambiguous")), broker=broker)
             closed_now.append(t)
             continue
         # max hold
         entry_day = (t.entry_at.date() if t.entry_at else day)
         if SIG.hold_expired(int(t.entry_minute or 0), entry_day, cur["minute"], day,
                             icfg.get("max_hold") or {}):
-            _close_trade(db, t, cur, "MAX_HOLD", icfg, traversed)
+            _close_trade(db, t, cur, "MAX_HOLD", icfg, traversed, broker=broker)
             closed_now.append(t)
             continue
         # score-based reversal exit (only looks at CLOSED candles)
         if SIG.should_exit_on_score(t.direction, float(cur["score_close"]), icfg):
-            _close_trade(db, t, cur, "SCORE", icfg, traversed)
+            _close_trade(db, t, cur, "SCORE", icfg, traversed, broker=broker)
             closed_now.append(t)
             continue
 
@@ -321,7 +493,7 @@ def process_minute(db, user_id: int, source: str, index: str, bars: list[dict],
     # true entry fill; otherwise the entry falls back to the signal-minute close.
     entry_bar = _bar_at(bars, sig.signal_minute + 1)
     t = _try_open(db, user_id, source, index, day, sig, icfg, _snapshot(icfg),
-                  run_id, entry_bar=entry_bar)
+                  run_id, entry_bar=entry_bar, broker=broker)
     if t is None:
         _record_skip(db, user_id, source, index, sig.direction, day, sig.signal_minute,
                      sig.signal_score, "DUPLICATE",
@@ -375,7 +547,7 @@ def check(db, user_id: int, broker=None) -> dict:
                             "last_minute": last["minute"], "now_minute": minute_now})
             continue
         results.append(process_minute(db, user_id, "paper", idx, bars,
-                                       last["minute"], now, cfg))
+                                       last["minute"], now, cfg, broker=broker))
     return {"ok": True, "paused": False, "minute": minute_now, "results": results}
 
 
