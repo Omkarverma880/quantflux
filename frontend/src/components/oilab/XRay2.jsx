@@ -6,7 +6,7 @@ import {
 import {
   TrendingUp, TrendingDown, Zap, ArrowUpRight, ArrowDownRight, Target, Shield,
   Activity, Layers, ChevronRight, Sparkles, Search, PlayCircle, PauseCircle,
-  SkipBack, SkipForward, RefreshCw, AlertTriangle, Fingerprint, Compass, Flame, Wind,
+  SkipBack, SkipForward, RefreshCw, AlertTriangle, Fingerprint, Compass,
 } from 'lucide-react';
 import { api } from '../../api';
 import { fmtInt, fmtNum, fmtPct, fmtQty, isNum, Section, Tip, Empty } from './ui';
@@ -52,7 +52,6 @@ const toCroreShort = (n) => {
   if (a >= 1e3) return `${Math.round(a / 1e3)}K`;
   return `${Math.round(a)}`;
 };
-const pctStr = (n, d = 1) => (!isNum(n) ? '—' : `${n > 0 ? '+' : ''}${fmtNum(n, d)}%`);
 
 // read nested: snap.rows[i].ce / .pe each carry { oi, oi_chg, oi_since_open, ltp, iv, delta, theta, volume, buildup }
 const rowOI = (r, side) => {
@@ -680,93 +679,6 @@ function ScenarioCard({ kind, title, subtitle, levels, verdict }) {
   );
 }
 
-/* ── BIGGEST CHANGES — Cipher style ───────────────────────────────── */
-
-function BiggestChanges({ snap }) {
-  const rows = snap?.rows || [];
-  const spot = snap?.spot;
-  // decorate each row with oi, oi_chg, pct_chg for both sides
-  const items = rows.map((r) => {
-    const peOi = rowOI(r, 'pe') || 0;
-    const peChg = rowOIChg(r, 'pe') || 0;
-    const ceOi = rowOI(r, 'ce') || 0;
-    const ceChg = rowOIChg(r, 'ce') || 0;
-    // yesterday OI = today OI - today change (so "left" / "retained" = what's still in place)
-    const pePrev = peOi - peChg;
-    const cePrev = ceOi - ceChg;
-    const pePct = pePrev > 0 ? (peChg / pePrev) * 100 : null;
-    const cePct = cePrev > 0 ? (ceChg / cePrev) * 100 : null;
-    return { strike: Number(r.strike), peOi, peChg, pePct, peBuildup: rowBuildup(r, 'pe'),
-             ceOi, ceChg, cePct, ceBuildup: rowBuildup(r, 'ce') };
-  });
-
-  const topPuts = items.filter((x) => Math.abs(x.peChg) >= 1000)
-    .sort((a, b) => Math.abs(b.peChg) - Math.abs(a.peChg)).slice(0, 5);
-  const topCalls = items.filter((x) => Math.abs(x.ceChg) >= 1000)
-    .sort((a, b) => Math.abs(b.ceChg) - Math.abs(a.ceChg)).slice(0, 5);
-
-  if (!topPuts.length && !topCalls.length) {
-    return null;
-  }
-
-  const labelFor = (sideBuildup, chg) => {
-    if (sideBuildup) return sideBuildup;
-    if (chg > 0) return 'Writing';
-    if (chg < 0) return 'Short Covering';
-    return '—';
-  };
-
-  const PutRow = ({ x }) => (
-    <li className="grid grid-cols-[1fr_auto_auto_auto] items-center gap-2 px-2.5 py-1.5 rounded-md border border-surface-3 bg-surface-2/60 text-[12px]">
-      <span className="mono text-gray-100">{fmtInt(x.strike)} PE</span>
-      <span className="mono text-gray-300">{toCrore(x.peOi).replace('Cr', '').replace('L', '')} {x.peOi >= 1e7 ? 'Cr' : 'L'}</span>
-      <span className={`mono font-semibold ${x.peChg >= 0 ? 'text-emerald-300' : 'text-red-300'}`}>
-        {pctStr(x.pePct)}
-      </span>
-      <span className="text-[10.5px] text-emerald-300/80 text-right">{labelFor(x.peBuildup, x.peChg)}</span>
-    </li>
-  );
-  const CallRow = ({ x }) => (
-    <li className="grid grid-cols-[1fr_auto_auto_auto] items-center gap-2 px-2.5 py-1.5 rounded-md border border-surface-3 bg-surface-2/60 text-[12px]">
-      <span className="mono text-gray-100">{fmtInt(x.strike)} CE</span>
-      <span className="mono text-gray-300">{toCrore(x.ceOi).replace('Cr', '').replace('L', '')} {x.ceOi >= 1e7 ? 'Cr' : 'L'}</span>
-      <span className={`mono font-semibold ${x.ceChg >= 0 ? 'text-red-300' : 'text-emerald-300'}`}>
-        {pctStr(x.cePct)}
-      </span>
-      <span className="text-[10.5px] text-red-300/80 text-right">{labelFor(x.ceBuildup, x.ceChg)}</span>
-    </li>
-  );
-
-  return (
-    <div className="card !p-4 space-y-3">
-      <div className="flex items-center gap-2 text-[13px] font-semibold text-gray-100">
-        <Flame className="w-4 h-4 text-brand-300" />Biggest Changes
-        <Tip text="Strikes with the largest OI move since yesterday's close. Puts added at/below spot = fresh support. Calls cut at/above spot = short covering (bullish). Percent is move vs yesterday's OI at that strike." />
-      </div>
-      <div className="grid gap-3 md:grid-cols-2">
-        <div>
-          <div className="text-[10.5px] uppercase tracking-wider text-emerald-300/90 font-semibold mb-1 grid grid-cols-[1fr_auto_auto_auto] gap-2 px-2.5">
-            <span>Puts</span><span>OI</span><span>Δ%</span><span className="text-right">Tag</span>
-          </div>
-          <ol className="space-y-1">
-            {topPuts.length ? topPuts.map((x) => <PutRow key={x.strike} x={x} />)
-              : <li className="text-[11.5px] text-gray-500 px-2 py-2">No material put moves yet.</li>}
-          </ol>
-        </div>
-        <div>
-          <div className="text-[10.5px] uppercase tracking-wider text-red-300/90 font-semibold mb-1 grid grid-cols-[1fr_auto_auto_auto] gap-2 px-2.5">
-            <span>Calls</span><span>OI</span><span>Δ%</span><span className="text-right">Tag</span>
-          </div>
-          <ol className="space-y-1">
-            {topCalls.length ? topCalls.map((x) => <CallRow key={x.strike} x={x} />)
-              : <li className="text-[11.5px] text-gray-500 px-2 py-2">No material call moves yet.</li>}
-          </ol>
-        </div>
-      </div>
-    </div>
-  );
-}
-
 /* ── Pattern Scanner (unchanged — talks to its own endpoint) ──────── */
 
 function PatternScanner({ indexKey }) {
@@ -1172,8 +1084,6 @@ export default function XRay2({ snap }) {
       </div>
 
       <ConditionalScenarios snap={snap} />
-
-      <BiggestChanges snap={snap} />
 
       {plus === 'patterns' && <PatternScanner indexKey={indexKey} />}
       {plus === 'footprint' && <Footprint indexKey={indexKey} />}
