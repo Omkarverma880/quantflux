@@ -1,11 +1,42 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
 
+/**
+ * Themes — six in total.
+ *
+ *   dark      (default)    classic deep slate
+ *   light                  clean white
+ *   midnight               deep indigo / purple dark
+ *   nord                   nordic cool blue dark
+ *   solar                  warm cream light with soft shadows
+ *   mocha                  warm brown / sepia dark
+ *
+ * All themes write a single class on <html>: ``class="<theme>"`` plus a legacy
+ * ``dark`` or ``light`` class for Tailwind's dark-mode selector and for every
+ * component that already branches on 'light'. That is the compatibility bridge:
+ * existing code that does ``theme === 'light'`` continues to work (treated as light
+ * for the solar theme too); the extra class carries the specific palette.
+ */
+
+export const THEMES = [
+  { id: 'dark',     label: 'Dark',      mode: 'dark',  hint: 'Classic deep slate' },
+  { id: 'midnight', label: 'Midnight',  mode: 'dark',  hint: 'Deep indigo & purple' },
+  { id: 'nord',     label: 'Nord',      mode: 'dark',  hint: 'Nordic cool blue' },
+  { id: 'mocha',    label: 'Mocha',     mode: 'dark',  hint: 'Warm brown & sepia' },
+  { id: 'light',    label: 'Light',     mode: 'light', hint: 'Clean white' },
+  { id: 'solar',    label: 'Solar',     mode: 'light', hint: 'Warm cream & amber' },
+];
+
+export const THEME_IDS = THEMES.map((t) => t.id);
+const MODE_OF = Object.fromEntries(THEMES.map((t) => [t.id, t.mode]));
+
 const ThemeContext = createContext();
 
+const SAFE = (v) => (THEME_IDS.includes(v) ? v : (v === 'light' ? 'light' : 'dark'));
+
 export function ThemeProvider({ children }) {
-  const [theme, setTheme] = useState(() => {
+  const [theme, setThemeId] = useState(() => {
     try {
-      return localStorage.getItem('app-theme') || 'dark';
+      return SAFE(localStorage.getItem('app-theme'));
     } catch {
       return 'dark';
     }
@@ -13,20 +44,24 @@ export function ThemeProvider({ children }) {
 
   useEffect(() => {
     const root = document.documentElement;
-    if (theme === 'light') {
-      root.classList.add('light');
-      root.classList.remove('dark');
-    } else {
-      root.classList.add('dark');
-      root.classList.remove('light');
-    }
-    localStorage.setItem('app-theme', theme);
+    // keep the legacy dark/light class — every existing selector relies on it
+    const mode = MODE_OF[theme] || 'dark';
+    root.classList.toggle('dark', mode === 'dark');
+    root.classList.toggle('light', mode === 'light');
+    // write the exact theme id as a class for the new palettes
+    THEME_IDS.forEach((id) => root.classList.toggle(`theme-${id}`, id === theme));
+    root.dataset.theme = theme;
+    try { localStorage.setItem('app-theme', theme); } catch { /* ignore */ }
   }, [theme]);
 
-  const toggle = () => setTheme((t) => (t === 'dark' ? 'light' : 'dark'));
+  // ``toggle`` — existing callers use this for the dark/light sidebar button and
+  // for Ctrl+K and anywhere else. We keep the exact same two-mode behaviour:
+  // dark-ish → light, any light → dark. Specific theme choice is via ``setTheme``.
+  const toggle = () => setThemeId((t) => (MODE_OF[t] === 'light' ? 'dark' : 'light'));
+  const setTheme = (id) => setThemeId(SAFE(id));
 
   return (
-    <ThemeContext.Provider value={{ theme, toggle }}>
+    <ThemeContext.Provider value={{ theme, toggle, setTheme, themes: THEMES, mode: MODE_OF[theme] || 'dark' }}>
       {children}
     </ThemeContext.Provider>
   );

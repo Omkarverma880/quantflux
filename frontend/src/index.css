@@ -2,7 +2,13 @@
 @tailwind components;
 @tailwind utilities;
 
-/* ── Theme CSS Variables (RGB channels for Tailwind alpha support) ── */
+/* ── Theme CSS Variables (RGB channels for Tailwind alpha support) ──
+ *
+ * Six themes. The default ``:root`` block is the original DARK theme — kept here
+ * unchanged so any screen that does not explicitly branch stays visually identical.
+ * Every other theme is an additive override (html.<class>) and never touches an
+ * unrelated variable. Chart components read --chart-* so recharts adapts too.
+ */
 :root {
   --surface-0: 10 14 23;      /* #0a0e17 */
   --surface-1: 17 24 39;      /* #111827 */
@@ -10,6 +16,53 @@
   --surface-3: 35 47 67;      /* #232f43 */
   --surface-4: 45 58 82;      /* #2d3a52 */
   --scrollbar-thumb: #2d3a52;
+  /* chart tokens — read by recharts in XRay2 / Scalper */
+  --chart-grid: #232f43;
+  --chart-axis: #9ca3af;
+  --chart-tooltip: #0b1220;
+  --chart-tooltip-text: #e5e7eb;
+}
+
+/* MIDNIGHT — deep indigo/purple dark */
+html.theme-midnight {
+  --surface-0: 11 7 29;       /* #0b071d */
+  --surface-1: 22 16 45;      /* #16102d */
+  --surface-2: 32 23 60;      /* #20173c */
+  --surface-3: 50 36 86;      /* #322456 */
+  --surface-4: 70 50 112;     /* #463270 */
+  --scrollbar-thumb: #4a3380;
+  --chart-grid: #322456;
+  --chart-axis: #b5a3d1;
+  --chart-tooltip: #110a28;
+  --chart-tooltip-text: #ece6ff;
+}
+
+/* NORD — nordic cool blue */
+html.theme-nord {
+  --surface-0: 17 23 32;      /* #111720 */
+  --surface-1: 30 37 48;      /* #1e2530 */
+  --surface-2: 41 52 69;      /* #293445 */
+  --surface-3: 55 66 82;      /* #374252 */
+  --surface-4: 76 86 106;     /* #4c566a */
+  --scrollbar-thumb: #4c566a;
+  --chart-grid: #374252;
+  --chart-axis: #a4b4c8;
+  --chart-tooltip: #161c25;
+  --chart-tooltip-text: #eceff4;
+}
+
+/* MOCHA — warm brown sepia dark */
+html.theme-mocha {
+  --surface-0: 24 17 13;      /* #18110d */
+  --surface-1: 36 26 20;      /* #241a14 */
+  --surface-2: 50 37 28;      /* #32251c */
+  --surface-3: 70 52 40;      /* #463428 */
+  --surface-4: 100 76 58;     /* #644c3a */
+  --scrollbar-thumb: #6b4d3a;
+  --chart-grid: #463428;
+  --chart-axis: #d4b89c;
+  --chart-tooltip: #1c1310;
+  --chart-tooltip-text: #f5e6d3;
 }
 
 html.light {
@@ -19,9 +72,27 @@ html.light {
   --surface-3: 209 213 219;   /* #d1d5db — borders (stronger) */
   --surface-4: 156 163 175;   /* #9ca3af — heavy borders */
   --scrollbar-thumb: #9ca3af;
+  --chart-grid: #e5e7eb;
+  --chart-axis: #374151;
+  --chart-tooltip: #ffffff;
+  --chart-tooltip-text: #111827;
 }
 
-/* ── Light-mode text overrides ── */
+/* SOLAR — warm cream light (readable, higher-contrast than plain light) */
+html.theme-solar {
+  --surface-0: 251 245 232;   /* #fbf5e8 — warm cream bg */
+  --surface-1: 255 251 240;   /* #fffbf0 — cards */
+  --surface-2: 248 240 221;   /* #f8f0dd — nested */
+  --surface-3: 212 192 150;   /* #d4c096 — borders, stronger for readability */
+  --surface-4: 159 131 73;    /* #9f8349 — heavy borders */
+  --scrollbar-thumb: #b5985c;
+  --chart-grid: #e8dcc2;
+  --chart-axis: #4a3b1f;
+  --chart-tooltip: #fffbf0;
+  --chart-tooltip-text: #2a1f0c;
+}
+
+/* ── Light & solar text overrides ── (apply to BOTH, keyed on html.light) */
 html.light .text-white    { color: #111827; }
 html.light .text-gray-100 { color: #1f2937; }
 html.light .text-gray-200 { color: #374151; }
@@ -32,6 +103,22 @@ html.light .text-gray-600 { color: #9ca3af; }
 html.light .text-gray-700 { color: #d1d5db; }
 html.light .placeholder-gray-500::placeholder { color: #9ca3af; }
 html.light .border-gray-600\/30 { border-color: rgb(209 213 219 / 0.4); }
+/* Readability nudge: numeric mono values, headings and emphasis need darker ink */
+html.light .mono { color: #0b1220; }
+html.light .font-semibold, html.light .font-bold { color: #0b1220; }
+/* Readable bright-color overrides in light / solar — tone emeralds and oranges down so
+   numbers against white backgrounds don't glow illegibly */
+html.light .text-emerald-300, html.light .text-emerald-400 { color: #047857; }
+html.light .text-red-300, html.light .text-red-400 { color: #b91c1c; }
+html.light .text-orange-300, html.light .text-orange-400 { color: #c2410c; }
+html.light .text-amber-200, html.light .text-amber-300, html.light .text-amber-400 { color: #92400e; }
+html.light .text-sky-300, html.light .text-sky-400 { color: #0369a1; }
+html.light .text-brand-300, html.light .text-brand-400 { color: #1d4ed8; }
+
+/* SOLAR — slightly warmer ink */
+html.theme-solar .text-white, html.theme-solar .text-gray-100 { color: #2a1f0c; }
+html.theme-solar .mono { color: #2a1f0c; }
+html.theme-solar .input-field { background-color: #fffbf0; color: #2a1f0c; }
 
 /* Light-mode card depth & shadows */
 html.light .card,
@@ -107,6 +194,8 @@ html.light .bg-brand-600\/15 { background-color: rgb(17 137 252 / 0.12); }
            placeholder-gray-500 outline-none transition-colors duration-150
            focus:border-brand-500/60 focus:ring-1 focus:ring-brand-500/30;
   }
+  /* In light / solar, the Tailwind 'text-white' on .input-field becomes dark ink so
+     typed values stay legible — the html.light override above handles the class. */
   .btn-secondary {
     @apply px-4 py-2.5 bg-surface-2 border border-surface-3 text-gray-300 hover:text-white
            hover:border-brand-500/40 font-medium rounded-lg transition-colors duration-150;

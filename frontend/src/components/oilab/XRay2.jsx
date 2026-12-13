@@ -448,7 +448,6 @@ function OIDistribution({ snap, onStrike }) {
     return {
       strike: Number(r.strike),
       ce, pe,
-      // Render PE as a negative bar so CE sits above zero, PE below — standard chain look.
       pe_neg: -pe,
       isTopCe: topCeStrike && Number(r.strike) === Number(topCeStrike),
       isTopPe: topPeStrike && Number(r.strike) === Number(topPeStrike),
@@ -464,43 +463,87 @@ function OIDistribution({ snap, onStrike }) {
       </div>
     );
   }
+  // Pick 4 top strikes each side for the readable backup list beneath the chart.
+  const topCes = [...data].sort((a, b) => b.ce - a.ce).slice(0, 4);
+  const topPes = [...data].sort((a, b) => b.pe - a.pe).slice(0, 4);
+  const spotStrike = isNum(spot) ? Math.round(spot / 50) * 50 : null;
   return (
-    <div className="card !p-4 space-y-2">
+    <div className="card !p-4 space-y-3">
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-2 text-[13px] font-semibold text-gray-100">
           <Target className="w-4 h-4 text-brand-300" />OI Distribution
-          <Tip text="Bars show CE OI (orange, above zero) and PE OI (emerald, below zero) per strike. The #1 ceiling and #1 floor glow brighter." />
+          <Tip text="Bars: CE OI (orange, above zero) and PE OI (emerald, below zero) per strike. The top table shows exact numbers for the top 4 strikes each side so you never have to squint at the chart." />
         </div>
-        <div className="flex items-center gap-2 text-[10.5px] text-gray-500">
-          <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-sm bg-orange-500" />CE OI</span>
-          <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-sm bg-emerald-500" />PE OI</span>
+        <div className="flex items-center gap-3 text-[11px] text-gray-400">
+          <span className="flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-sm bg-orange-500" />CE OI</span>
+          <span className="flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-sm bg-emerald-500" />PE OI</span>
         </div>
       </div>
-      <div style={{ width: '100%', height: 280 }}>
+      <div style={{ width: '100%', height: 300 }}>
         <ResponsiveContainer>
-          <BarChart data={data} margin={{ top: 10, right: 10, left: 0, bottom: 0 }}
+          <BarChart data={data} margin={{ top: 24, right: 12, left: 12, bottom: 8 }}
             onClick={(e) => { if (e?.activeLabel != null) onStrike?.(Number(e.activeLabel)); }}>
-            <CartesianGrid stroke="#232f43" strokeDasharray="3 3" />
-            <XAxis dataKey="strike" tick={{ fontSize: 9, fill: '#6b7280' }} />
-            <YAxis tick={{ fontSize: 9, fill: '#6b7280' }}
+            <CartesianGrid stroke="var(--chart-grid, #232f43)" strokeDasharray="3 3" />
+            <XAxis dataKey="strike" tick={{ fontSize: 11, fill: 'var(--chart-axis, #9ca3af)' }}
+              tickMargin={6} />
+            <YAxis tick={{ fontSize: 11, fill: 'var(--chart-axis, #9ca3af)' }}
+              width={56}
               tickFormatter={(v) => toCrore(Math.abs(v))} />
             <Tooltip
-              contentStyle={{ background: '#0b1220', border: '1px solid #232f43', fontSize: 12 }}
+              contentStyle={{ background: 'var(--chart-tooltip, #0b1220)',
+                              border: '1px solid var(--chart-grid, #232f43)',
+                              borderRadius: 8, fontSize: 12, padding: '8px 10px',
+                              color: 'var(--chart-tooltip-text, #e5e7eb)' }}
+              labelStyle={{ color: 'var(--chart-tooltip-text, #e5e7eb)', fontWeight: 700, marginBottom: 4 }}
               formatter={(v, n) => [toCrore(Math.abs(v)), n === 'ce' ? 'CE OI' : 'PE OI']}
               labelFormatter={(l) => `Strike ${fmtInt(l)}`} />
-            <ReferenceLine y={0} stroke="#6b7280" />
-            {isNum(spot) && (
-              <ReferenceLine x={Math.round(spot / 50) * 50} stroke="#3987e5" strokeDasharray="3 3"
-                label={{ value: `SPOT ${fmtInt(spot)}`, position: 'top', fill: '#3987e5', fontSize: 10 }} />
+            <ReferenceLine y={0} stroke="var(--chart-axis, #6b7280)" />
+            {isNum(spotStrike) && (
+              <ReferenceLine x={spotStrike} stroke="#3987e5" strokeDasharray="4 3"
+                label={{ value: `SPOT ${fmtInt(spot)}`, position: 'insideTopRight',
+                         fill: '#3987e5', fontSize: 11, fontWeight: 700, dy: -4 }} />
             )}
-            <Bar dataKey="ce">
-              {data.map((d, i) => <Cell key={i} fill={d.isTopCe ? '#ff6b35' : '#d95926'} opacity={d.isTopCe ? 1 : 0.75} />)}
+            <Bar dataKey="ce" radius={[2, 2, 0, 0]}>
+              {data.map((d, i) => <Cell key={i} fill={d.isTopCe ? '#ff6b35' : '#d95926'} opacity={d.isTopCe ? 1 : 0.8} />)}
             </Bar>
-            <Bar dataKey="pe_neg">
-              {data.map((d, i) => <Cell key={i} fill={d.isTopPe ? '#2dd4a0' : '#199e70'} opacity={d.isTopPe ? 1 : 0.75} />)}
+            <Bar dataKey="pe_neg" radius={[0, 0, 2, 2]}>
+              {data.map((d, i) => <Cell key={i} fill={d.isTopPe ? '#2dd4a0' : '#199e70'} opacity={d.isTopPe ? 1 : 0.8} />)}
             </Bar>
           </BarChart>
         </ResponsiveContainer>
+      </div>
+      {/* Readable backup — exact numbers for top 4 strikes each side */}
+      <div className="grid grid-cols-2 gap-3 pt-2 border-t border-surface-3/60">
+        <div>
+          <div className="text-[10.5px] uppercase tracking-wider text-red-300/90 font-semibold mb-1 flex items-center gap-1">
+            <TrendingDown className="w-3 h-3" />Top CE OI
+          </div>
+          <table className="w-full text-[12px]">
+            <tbody>
+              {topCes.map((r) => (
+                <tr key={r.strike} className="border-t border-surface-3/40 first:border-t-0">
+                  <td className="py-1 mono text-gray-200">{fmtInt(r.strike)}</td>
+                  <td className="py-1 mono text-right text-orange-300 font-semibold">{toCrore(r.ce)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <div>
+          <div className="text-[10.5px] uppercase tracking-wider text-emerald-300/90 font-semibold mb-1 flex items-center gap-1">
+            <TrendingUp className="w-3 h-3" />Top PE OI
+          </div>
+          <table className="w-full text-[12px]">
+            <tbody>
+              {topPes.map((r) => (
+                <tr key={r.strike} className="border-t border-surface-3/40 first:border-t-0">
+                  <td className="py-1 mono text-gray-200">{fmtInt(r.strike)}</td>
+                  <td className="py-1 mono text-right text-emerald-300 font-semibold">{toCrore(r.pe)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       </div>
     </div>
   );
