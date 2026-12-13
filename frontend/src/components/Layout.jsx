@@ -182,11 +182,16 @@ export default function Layout() {
           h-full
         `}
       >
-        {/* Logo */}
+        {/* Logo — when collapsed, still shows an identifiable QF brand mark */}
         <div className="flex items-center h-16 border-b border-surface-3 px-3 overflow-hidden">
           {collapsed ? (
-            <div className="mx-auto">
-              <LogoIcon size={36} />
+            <div className="mx-auto flex flex-col items-center leading-none"
+                 title="QuantFlux">
+              <LogoIcon size={30} className="drop-shadow-[0_0_8px_rgba(59,130,246,0.55)]" />
+              <div className="text-[9px] font-black tracking-[0.2em] mt-0.5
+                              bg-gradient-to-r from-brand-400 to-brand-600 bg-clip-text text-transparent">
+                QF
+              </div>
             </div>
           ) : (
             <>
@@ -214,7 +219,9 @@ export default function Layout() {
                 <div key={item.label}>
                   <button
                     onClick={() => setOpenGroups((g) => ({ ...g, [item.label]: !open }))}
-                    className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg transition-all duration-150 ${
+                    title={collapsed ? item.label : undefined}
+                    aria-label={item.label}
+                    className={`w-full flex items-center gap-3 ${collapsed ? 'justify-center' : ''} px-3 py-2.5 rounded-lg transition-all duration-150 ${
                       groupActive
                         ? 'text-brand-400'
                         : 'text-gray-400 hover:text-white hover:bg-surface-3'
@@ -256,8 +263,10 @@ export default function Layout() {
                 key={item.to}
                 to={item.to}
                 end={item.to === '/'}
+                title={collapsed ? item.label : undefined}
+                aria-label={item.label}
                 className={({ isActive }) =>
-                  `flex items-center gap-3 px-3 py-2.5 rounded-lg transition-all duration-150 group ${
+                  `flex items-center gap-3 ${collapsed ? 'justify-center' : ''} px-3 py-2.5 rounded-lg transition-all duration-150 group ${
                     isActive
                       ? 'bg-brand-600/15 text-brand-400 border border-brand-500/20'
                       : 'text-gray-400 hover:text-white hover:bg-surface-3 border border-transparent'
@@ -276,6 +285,7 @@ export default function Layout() {
           {auth.authenticated ? (
             <div
               className={`flex items-center ${collapsed ? 'justify-center' : 'gap-3 px-2'}`}
+              title={collapsed ? `Zerodha · ${auth.profile?.name || 'Connected'}` : undefined}
             >
               <div className="w-8 h-8 rounded-full bg-green-500/20 flex items-center justify-center shrink-0">
                 <Radio className="w-4 h-4 text-green-400" />
@@ -297,6 +307,8 @@ export default function Layout() {
           ) : (
             <button
               onClick={handleLogin}
+              title={collapsed ? 'Login to Zerodha' : undefined}
+              aria-label="Login to Zerodha"
               className="flex items-center gap-2 w-full px-3 py-2 rounded-lg bg-brand-600 hover:bg-brand-700 text-white text-sm font-medium transition-colors justify-center"
             >
               <LogIn className="w-4 h-4" />
@@ -306,6 +318,8 @@ export default function Layout() {
 
           <button
             onClick={() => setCollapsed(!collapsed)}
+            title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
             className="w-full flex items-center justify-center py-1.5 text-gray-500 hover:text-white transition-colors"
           >
             {collapsed ? <Menu className="w-4 h-4" /> : <ChevronLeft className="w-4 h-4" />}
@@ -316,7 +330,8 @@ export default function Layout() {
         <div className="px-3 pb-3 space-y-1">
           {/* Logged-in user identity */}
           {user && (
-            <div className={`flex items-center ${collapsed ? 'justify-center' : 'gap-2.5 px-3'} py-2 rounded-lg bg-surface-2 border border-surface-3 mb-2`}>
+            <div className={`flex items-center ${collapsed ? 'justify-center' : 'gap-2.5 px-3'} py-2 rounded-lg bg-surface-2 border border-surface-3 mb-2`}
+                 title={collapsed ? `${user.full_name || user.username}${user.email ? ` · ${user.email}` : ''}` : undefined}>
               <div className="w-7 h-7 rounded-full bg-brand-500/20 flex items-center justify-center shrink-0">
                 <UserCircle className="w-4 h-4 text-brand-400" />
               </div>
