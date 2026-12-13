@@ -1,29 +1,35 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, CartesianGrid, Cell,
-  ReferenceLine, LabelList, LineChart, Line, ComposedChart, Area,
+  ReferenceLine, LineChart, Line, ComposedChart, Area,
 } from 'recharts';
 import {
   TrendingUp, TrendingDown, Zap, ArrowUpRight, ArrowDownRight, Target, Shield,
-  Activity, Layers, ChevronRight, Sparkles, Search, BarChart3, PlayCircle, PauseCircle,
-  SkipBack, SkipForward, RefreshCw, AlertTriangle, Fingerprint,
+  Activity, Layers, ChevronRight, Sparkles, Search, PlayCircle, PauseCircle,
+  SkipBack, SkipForward, RefreshCw, AlertTriangle, Fingerprint, Compass, Flame, Wind,
 } from 'lucide-react';
 import { api } from '../../api';
 import { fmtInt, fmtNum, fmtPct, fmtQty, isNum, Section, Tip, Empty } from './ui';
 
 /**
- * OI X-Ray 2.0 — an upgraded, presentation-grade read of the SAME live snapshot the
- * original XRay tab uses. Nothing in the backend, the original XRay, the bias tape or
- * any other OI Lab tool is touched by this file — it only re-arranges what ``snap``
- * already carries.
+ * OI X-Ray 2.0 — presentation-grade read of the SAME live snapshot the original X-Ray
+ * uses, styled like the Cipher AI "Kal Ka Setup" screenshots.
+ *
+ * Reads only from the ``snap`` object (and from a few isolated add-on endpoints for
+ * Pattern Scanner, Footprint and Replay). Writes nothing anywhere. Never touches the
+ * original X-Ray, the bias tape, the score engine or any other OI Lab tool.
  *
  * Panels:
- *   · Live Zones         Total OI, PCR, Peak OI (CE+PE), Top-3 resistance/support stacks
- *   · Strike Details     one-strike dissection: LTPs, OIs, IVs, PCR, moneyness
- *   · OI Distribution    CE / PE bars across strikes, top walls highlighted
- *   · Conditional Paths  upside (Upar ka raasta) and downside (Niche ka raasta)
- *                        scenarios derived from live walls + a trigger margin
- *   · Cipher Verdict     plain-words read with a confidence pill
+ *   · Quantflux Verdict   next-session tag (BULLISH / BEARISH / NEUTRAL) + confidence,
+ *                         expected ceiling/floor with reasons, triggers, biggest OI
+ *                         changes formatted Cipher-style
+ *   · Live Zones          Total OI, PCR, Peak OI, top CE / PE zones from the computed
+ *                         accumulation zones (not naive top-N)
+ *   · OI Distribution     CE / PE bars across strikes using nested row fields
+ *   · Strike Details      LTPs, OIs, IVs, PCR, buildup for the selected strike
+ *   · Conditional Paths   Upar / Niche ka raasta
+ *   · Biggest Changes     Put Writing / Call Writing / Call Short Covering, in L / %
+ *   · Patterns / Footprint / Replay — optional sub-panels
  */
 
 /* ── helpers ──────────────────────────────────────────────────────────── */
@@ -31,82 +37,315 @@ import { fmtInt, fmtNum, fmtPct, fmtQty, isNum, Section, Tip, Empty } from './ui
 const toCrore = (n) => {
   if (!isNum(n)) return '—';
   const a = Math.abs(Number(n));
-  if (a >= 1e7) return `${(a / 1e7).toFixed(2)} Cr`;
-  if (a >= 1e5) return `${(a / 1e5).toFixed(2)} L`;
-  return a.toLocaleString('en-IN');
+  const sign = Number(n) < 0 ? '−' : '';
+  if (a >= 1e7) return `${sign}${(a / 1e7).toFixed(2)} Cr`;
+  if (a >= 1e5) return `${sign}${(a / 1e5).toFixed(2)} L`;
+  return `${sign}${a.toLocaleString('en-IN')}`;
 };
+const pctStr = (n, d = 1) => (!isNum(n) ? '—' : `${n > 0 ? '+' : ''}${fmtNum(n, d)}%`);
 
-const topN = (rows, key, n = 3) => [...(rows || [])]
-  .filter((r) => isNum(r?.[key]) && Number(r[key]) > 0)
-  .sort((a, b) => Number(b[key]) - Number(a[key]))
-  .slice(0, n);
+// read nested: snap.rows[i].ce / .pe each carry { oi, oi_chg, oi_since_open, ltp, iv, delta, theta, volume, buildup }
+const rowOI = (r, side) => {
+  const sub = r?.[side];
+  if (!sub) return null;
+  return isNum(sub.oi) ? Number(sub.oi) : null;
+};
+const rowOIChg = (r, side) => {
+  const sub = r?.[side];
+  if (!sub) return null;
+  const v = sub.oi_chg ?? sub.oi_since_open;
+  return isNum(v) ? Number(v) : null;
+};
+const rowLTP = (r, side) => {
+  const v = r?.[side]?.ltp;
+  return isNum(v) ? Number(v) : null;
+};
+const rowIV = (r, side) => {
+  const v = r?.[side]?.iv;
+  return isNum(v) ? Number(v) : null;
+};
+const rowBuildup = (r, side) => r?.[side]?.buildup || null;
+
+/* ── Quantflux Verdict — the Cipher "Kal Ka Setup" ─────────────────── */
+
+function QuantfluxVerdict({ snap }) {
+  const A = snap?.analysis || {};
+  const Z = A.zones || {};
+  const bias = A.bias || {};
+  const score = Number(bias.score || 0);
+  const resZones = Z.resistance || [];
+  const supZones = Z.support || [];
+  const topRes = resZones[0];
+  const nextRes = resZones[1];
+  const topSup = supZones[0];
+  const nextSup = supZones[1];
+  const spot = snap?.spot;
+  const walls = snap?.model?.walls || {};
+  const probs = snap?.model?.prediction?.probabilities || {};
+
+  // Compose the verdict headline using bias + wall odds if tested.
+  const ceHeld = probs.ce_held?.p;
+  const peHeld = probs.pe_held?.p;
+  const insidep = probs.inside?.p;
+  // confidence: start from the absolute bias (0-100), lift when tested odds back it
+  let conf = Math.min(99, Math.max(15, Math.round(50 + Math.abs(score) * 0.6)));
+  if (isNum(peHeld) && peHeld > 0.6 && score > 0) conf = Math.min(99, conf + 10);
+  if (isNum(ceHeld) && ceHeld > 0.6 && score < 0) conf = Math.min(99, conf + 10);
+
+  const isBull = score >= 10;
+  const isBear = score <= -10;
+  const tagText = isBull ? 'BULLISH SETUP' : isBear ? 'BEARISH SETUP' : 'NEUTRAL · RANGE SETUP';
+  const tagCls = isBull
+    ? 'border-emerald-500/60 bg-emerald-500/15 text-emerald-300'
+    : isBear
+      ? 'border-red-500/60 bg-red-500/15 text-red-300'
+      : 'border-amber-500/60 bg-amber-500/15 text-amber-300';
+
+  const triggerUp = topRes ? Math.round((topRes.anchor + 1) / 10) * 10 : null;
+  const triggerDown = topSup ? Math.round((topSup.anchor - 1) / 10) * 10 : null;
+
+  // One-line narrative seeded by whichever side holds the heavier wall.
+  const ceSize = topRes ? (topRes.strength || 0) : 0;
+  const peSize = topSup ? (topSup.strength || 0) : 0;
+  const leaderLine = (() => {
+    if (!topRes && !topSup) return 'Walls have not formed yet — wait for them to print.';
+    if (peSize > ceSize + 15) return `The put floor at ${fmtInt(topSup.anchor)} is HEAVIER than the call ceiling at ${topRes ? fmtInt(topRes.anchor) : '—'}. The seller of PUTs is defending — lean bullish while that floor holds.`;
+    if (ceSize > peSize + 15) return `The call ceiling at ${fmtInt(topRes.anchor)} is HEAVIER than the put floor at ${topSup ? fmtInt(topSup.anchor) : '—'}. The seller of CALLs is defending — lean bearish while that ceiling holds.`;
+    return `The walls are evenly matched — ${topRes ? fmtInt(topRes.anchor) : '—'} vs ${topSup ? fmtInt(topSup.anchor) : '—'}. Expect a range until one side gives.`;
+  })();
+
+  const narrative = (A.narrative && A.narrative.length ? A.narrative : []).slice(0, 4);
+
+  return (
+    <div className="card !p-4 space-y-3 border-brand-500/30">
+      <div className="flex items-center justify-between flex-wrap gap-2">
+        <div className="flex items-center gap-2">
+          <Sparkles className="w-4 h-4 text-brand-300" />
+          <span className="text-[13px] font-bold tracking-wider text-gray-100">QUANTFLUX KA VERDICT</span>
+          <span className="text-[11px] text-gray-500">· next-session read</span>
+        </div>
+        <div className="flex items-center gap-2">
+          <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[10.5px] uppercase tracking-wider font-semibold ${tagCls}`}>
+            <Zap className="w-3 h-3" />{tagText}
+          </span>
+          <span className={`px-2 py-0.5 rounded border text-[12px] font-bold mono ${
+            conf >= 80 ? 'border-emerald-500/60 bg-emerald-500/15 text-emerald-300'
+              : conf >= 60 ? 'border-amber-500/60 bg-amber-500/15 text-amber-300'
+              : 'border-surface-3 bg-surface-2 text-gray-400'}`}>
+            {conf}% CONF
+          </span>
+        </div>
+      </div>
+
+      <div className="text-[13px] text-gray-200 leading-snug">{leaderLine}</div>
+
+      <div className="grid gap-3 md:grid-cols-2">
+        {/* CEILING */}
+        <div className="rounded-lg border border-red-500/30 bg-red-500/5 px-3 py-3 space-y-2">
+          <div className="flex items-center gap-2">
+            <TrendingDown className="w-4 h-4 text-red-300" />
+            <span className="text-[11px] uppercase tracking-wider text-red-300 font-semibold">Expected Ceiling (Resistance)</span>
+          </div>
+          {topRes ? (
+            <>
+              <div className="flex items-baseline justify-between">
+                <span className="mono text-[22px] font-bold text-red-300">{fmtInt(topRes.anchor)}</span>
+                <span className="text-[11.5px] text-gray-400">{fmtInt(topRes.distance_pts)} pts {topRes.anchor >= spot ? 'above' : 'below'} spot</span>
+              </div>
+              {isNum(ceHeld) && (
+                <div className="text-[11.5px] text-gray-300">
+                  Tested odds it holds to the close: <span className="font-bold text-white mono">{fmtPct(ceHeld)}</span>
+                </div>
+              )}
+              <div className="text-[11.5px] text-gray-400 leading-snug">
+                <b className="text-gray-200">Why:</b> {topRes.reasons?.[0] || topRes.label}
+                {topRes.reasons && topRes.reasons[1] ? ` · ${topRes.reasons[1]}` : ''}
+              </div>
+              {nextRes && (
+                <div className="text-[11px] text-gray-500 pt-1 border-t border-red-500/20">
+                  Next wall above: <span className="mono text-gray-300">{fmtInt(nextRes.anchor)}</span>
+                </div>
+              )}
+            </>
+          ) : <div className="text-[12px] text-gray-500">No call-writer wall above spot right now.</div>}
+        </div>
+
+        {/* FLOOR */}
+        <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/5 px-3 py-3 space-y-2">
+          <div className="flex items-center gap-2">
+            <TrendingUp className="w-4 h-4 text-emerald-300" />
+            <span className="text-[11px] uppercase tracking-wider text-emerald-300 font-semibold">Expected Floor (Support)</span>
+          </div>
+          {topSup ? (
+            <>
+              <div className="flex items-baseline justify-between">
+                <span className="mono text-[22px] font-bold text-emerald-300">{fmtInt(topSup.anchor)}</span>
+                <span className="text-[11.5px] text-gray-400">{fmtInt(topSup.distance_pts)} pts {topSup.anchor >= spot ? 'above' : 'below'} spot</span>
+              </div>
+              {isNum(peHeld) && (
+                <div className="text-[11.5px] text-gray-300">
+                  Tested odds it holds to the close: <span className="font-bold text-white mono">{fmtPct(peHeld)}</span>
+                </div>
+              )}
+              <div className="text-[11.5px] text-gray-400 leading-snug">
+                <b className="text-gray-200">Why:</b> {topSup.reasons?.[0] || topSup.label}
+                {topSup.reasons && topSup.reasons[1] ? ` · ${topSup.reasons[1]}` : ''}
+              </div>
+              {nextSup && (
+                <div className="text-[11px] text-gray-500 pt-1 border-t border-emerald-500/20">
+                  Next floor below: <span className="mono text-gray-300">{fmtInt(nextSup.anchor)}</span>
+                </div>
+              )}
+            </>
+          ) : <div className="text-[12px] text-gray-500">No put-writer floor below spot right now.</div>}
+        </div>
+      </div>
+
+      {/* TRIGGERS */}
+      {(triggerUp || triggerDown) && (
+        <div className="rounded-lg bg-surface-2 border border-surface-3 px-3 py-2 text-[12px] text-gray-300 flex items-center gap-3 flex-wrap">
+          <Compass className="w-4 h-4 text-brand-300 shrink-0" />
+          <span className="text-gray-400">Next-session trigger:</span>
+          {triggerUp && (
+            <span className="flex items-center gap-1">
+              <ArrowUpRight className="w-3.5 h-3.5 text-emerald-400" />
+              15-min close <b className="mono text-gray-100">above {fmtInt(triggerUp)}</b>
+              <span className="text-gray-500">→ breaks the {fmtInt(topRes.anchor)} wall, open to {nextRes ? fmtInt(nextRes.anchor) : 'next supply'}</span>
+            </span>
+          )}
+          {triggerDown && (
+            <span className="flex items-center gap-1">
+              <ArrowDownRight className="w-3.5 h-3.5 text-red-400" />
+              15-min close <b className="mono text-gray-100">below {fmtInt(triggerDown)}</b>
+              <span className="text-gray-500">→ breaks the {fmtInt(topSup.anchor)} floor, open to {nextSup ? fmtInt(nextSup.anchor) : 'next demand'}</span>
+            </span>
+          )}
+          {isNum(insidep) && (
+            <span className="ml-auto text-[11.5px] text-gray-400">Range-day odds: <b className="mono text-gray-100">{fmtPct(insidep)}</b></span>
+          )}
+        </div>
+      )}
+
+      {/* NARRATIVE */}
+      {narrative.length > 0 && (
+        <ul className="space-y-1">
+          {narrative.map((t, i) => (
+            <li key={i} className="flex gap-2 text-[12.5px] leading-snug text-gray-300">
+              <ChevronRight className="w-3.5 h-3.5 text-brand-400 mt-0.5 shrink-0" />
+              <span>{t}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      <div className="text-[10.5px] text-gray-500 italic border-t border-surface-3/60 pt-2">
+        Educational market analysis. Not investment advice. Based on live option chain positioning.
+      </div>
+    </div>
+  );
+}
 
 /* ── Live Zones ────────────────────────────────────────────────────── */
 
 function LiveZones({ snap, onStrike }) {
   const T = snap?.analysis?.totals || {};
   const rows = snap?.rows || [];
-  const resistances = topN(rows, 'ce_oi', 3);
-  const supports = topN(rows, 'pe_oi', 3);
-  const peakRow = [...rows].sort((a, b) =>
-    ((b.ce_oi || 0) + (b.pe_oi || 0)) - ((a.ce_oi || 0) + (a.pe_oi || 0)))[0];
-  const totalOi = (T.ce_oi || 0) + (T.pe_oi || 0);
+  const Z = snap?.analysis?.zones || {};
+  // Prefer the backend's computed zones (they account for freshness + strength).
+  const resZones = (Z.resistance || []).slice(0, 3);
+  const supZones = (Z.support || []).slice(0, 3);
+  // Fallback: top-N by raw OI if zones are empty for any reason.
+  const topBy = (side) => [...rows]
+    .map((r) => ({ strike: Number(r.strike), oi: rowOI(r, side) || 0 }))
+    .filter((r) => r.oi > 0)
+    .sort((a, b) => b.oi - a.oi).slice(0, 3);
+  const resFallback = resZones.length === 0 ? topBy('ce') : [];
+  const supFallback = supZones.length === 0 ? topBy('pe') : [];
+  const peakRow = [...rows]
+    .map((r) => ({ strike: r.strike, total: (rowOI(r, 'ce') || 0) + (rowOI(r, 'pe') || 0) }))
+    .sort((a, b) => b.total - a.total)[0];
+  const totalOi = (rows.reduce((s, r) => s + (rowOI(r, 'ce') || 0) + (rowOI(r, 'pe') || 0), 0))
+    || (T.ce_oi || 0) + (T.pe_oi || 0);
   return (
     <div className="card !p-4 space-y-3">
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-2 text-[13px] font-semibold text-gray-100">
           <Activity className="w-4 h-4 text-brand-300" />Live Zones
-          <Tip text="Top-3 resistance = strikes with the most CALL open interest above spot. Top-3 support = strikes with the most PUT open interest below spot." />
+          <Tip text="Top resistance/support = the computed accumulation zones from the OI Lab analyser (size + fresh writing + share, adjusted for covers). Falls back to top-N by raw OI if the analyser hasn't printed a zone." />
         </div>
         <span className="text-[11px] text-gray-500 mono">{snap?.fetched_at || ''}</span>
       </div>
       <div className="grid grid-cols-2 gap-2">
         <Stat2 label="Total OI" value={toCrore(totalOi)} sub={`PCR: ${isNum(T.pcr_oi) ? Number(T.pcr_oi).toFixed(2) : '—'}`} />
-        <Stat2 label="Peak OI (CE+PE)" value={peakRow ? `${fmtInt(peakRow.strike)}` : '—'}
-          sub={peakRow ? `${toCrore((peakRow.ce_oi || 0) + (peakRow.pe_oi || 0))}` : ''} />
+        <Stat2 label="Peak OI (CE+PE)" value={peakRow && peakRow.total > 0 ? fmtInt(peakRow.strike) : '—'}
+          sub={peakRow && peakRow.total > 0 ? toCrore(peakRow.total) : ''} />
       </div>
+
       <div>
         <div className="text-[10.5px] uppercase tracking-wider text-red-300/90 font-semibold mb-1.5 flex items-center gap-1">
-          <TrendingDown className="w-3 h-3" />Resistance (Top 3 CE OI)
+          <TrendingDown className="w-3 h-3" />Resistance (Call writers)
         </div>
         <ol className="space-y-1">
-          {resistances.length ? resistances.map((r, i) => (
+          {resZones.length ? resZones.map((z, i) => (
+            <li key={z.anchor}>
+              <button onClick={() => onStrike?.(z.anchor)}
+                className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-md border transition hover:bg-red-500/10 ${
+                  i === 0 ? 'border-red-500/60 bg-red-500/10' : 'border-surface-3 bg-surface-2/60'}`}>
+                <span className="flex items-center gap-2">
+                  <span className="text-[11px] text-gray-500 w-4">{i + 1}.</span>
+                  <span className="mono text-[13px] text-gray-100 font-semibold">{fmtInt(z.anchor)}</span>
+                  {i === 0 && <span className="text-[9px] uppercase tracking-wider bg-red-500/20 text-red-300 px-1.5 py-0.5 rounded">#1 Ceiling</span>}
+                </span>
+                <span className="text-[10.5px] text-gray-400">{fmtInt(z.distance_pts)} pts · str {Math.round(z.strength)}</span>
+              </button>
+            </li>
+          )) : resFallback.length ? resFallback.map((r, i) => (
             <li key={r.strike}>
               <button onClick={() => onStrike?.(r.strike)}
                 className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-md border transition hover:bg-red-500/10 ${
-                  i === 0 ? 'border-red-500/60 bg-red-500/10' : 'border-surface-3 bg-surface-2/60'
-                }`}>
+                  i === 0 ? 'border-red-500/60 bg-red-500/10' : 'border-surface-3 bg-surface-2/60'}`}>
                 <span className="flex items-center gap-2">
                   <span className="text-[11px] text-gray-500 w-4">{i + 1}.</span>
                   <span className="mono text-[13px] text-gray-100 font-semibold">{fmtInt(r.strike)}</span>
-                  {i === 0 && <span className="text-[9px] uppercase tracking-wider bg-red-500/20 text-red-300 px-1.5 py-0.5 rounded">#1 Wall</span>}
                 </span>
-                <span className="mono text-[12px] text-red-300 font-semibold">{toCrore(r.ce_oi)}</span>
+                <span className="mono text-[12px] text-red-300 font-semibold">{toCrore(r.oi)}</span>
               </button>
             </li>
-          )) : <li className="text-[11.5px] text-gray-500 py-2">no CE wall data</li>}
+          )) : <li className="text-[11.5px] text-gray-500 py-2">No call-writer wall above spot yet.</li>}
         </ol>
       </div>
+
       <div>
         <div className="text-[10.5px] uppercase tracking-wider text-emerald-300/90 font-semibold mb-1.5 flex items-center gap-1">
-          <TrendingUp className="w-3 h-3" />Support (Top 3 PE OI)
+          <TrendingUp className="w-3 h-3" />Support (Put writers)
         </div>
         <ol className="space-y-1">
-          {supports.length ? supports.map((r, i) => (
+          {supZones.length ? supZones.map((z, i) => (
+            <li key={z.anchor}>
+              <button onClick={() => onStrike?.(z.anchor)}
+                className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-md border transition hover:bg-emerald-500/10 ${
+                  i === 0 ? 'border-emerald-500/60 bg-emerald-500/10' : 'border-surface-3 bg-surface-2/60'}`}>
+                <span className="flex items-center gap-2">
+                  <span className="text-[11px] text-gray-500 w-4">{i + 1}.</span>
+                  <span className="mono text-[13px] text-gray-100 font-semibold">{fmtInt(z.anchor)}</span>
+                  {i === 0 && <span className="text-[9px] uppercase tracking-wider bg-emerald-500/20 text-emerald-300 px-1.5 py-0.5 rounded">#1 Floor</span>}
+                </span>
+                <span className="text-[10.5px] text-gray-400">{fmtInt(z.distance_pts)} pts · str {Math.round(z.strength)}</span>
+              </button>
+            </li>
+          )) : supFallback.length ? supFallback.map((r, i) => (
             <li key={r.strike}>
               <button onClick={() => onStrike?.(r.strike)}
                 className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-md border transition hover:bg-emerald-500/10 ${
-                  i === 0 ? 'border-emerald-500/60 bg-emerald-500/10' : 'border-surface-3 bg-surface-2/60'
-                }`}>
+                  i === 0 ? 'border-emerald-500/60 bg-emerald-500/10' : 'border-surface-3 bg-surface-2/60'}`}>
                 <span className="flex items-center gap-2">
                   <span className="text-[11px] text-gray-500 w-4">{i + 1}.</span>
                   <span className="mono text-[13px] text-gray-100 font-semibold">{fmtInt(r.strike)}</span>
-                  {i === 0 && <span className="text-[9px] uppercase tracking-wider bg-emerald-500/20 text-emerald-300 px-1.5 py-0.5 rounded">#1 Floor</span>}
                 </span>
-                <span className="mono text-[12px] text-emerald-300 font-semibold">{toCrore(r.pe_oi)}</span>
+                <span className="mono text-[12px] text-emerald-300 font-semibold">{toCrore(r.oi)}</span>
               </button>
             </li>
-          )) : <li className="text-[11.5px] text-gray-500 py-2">no PE wall data</li>}
+          )) : <li className="text-[11.5px] text-gray-500 py-2">No put-writer floor below spot yet.</li>}
         </ol>
       </div>
     </div>
@@ -126,10 +365,11 @@ function StrikeDetails({ snap, selected, onSelect }) {
     if (Math.abs(row.strike - spot) < 25) return 'ATM';
     return row.strike > spot ? `OTM +${fmtInt(row.strike - spot)}` : `ITM −${fmtInt(spot - row.strike)}`;
   }, [row, spot]);
-  const pcr = useMemo(() => {
-    if (!row || !isNum(row.ce_oi) || !isNum(row.pe_oi) || row.ce_oi <= 0) return null;
-    return row.pe_oi / row.ce_oi;
-  }, [row]);
+  const ceOi = row ? rowOI(row, 'ce') : null;
+  const peOi = row ? rowOI(row, 'pe') : null;
+  const ceChg = row ? rowOIChg(row, 'ce') : null;
+  const peChg = row ? rowOIChg(row, 'pe') : null;
+  const pcr = (isNum(ceOi) && ceOi > 0 && isNum(peOi)) ? peOi / ceOi : null;
   return (
     <div className="card !p-4 space-y-3">
       <div className="flex items-center justify-between">
@@ -145,21 +385,30 @@ function StrikeDetails({ snap, selected, onSelect }) {
         <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-[12px]">
           <KV k="Strike" v={fmtInt(row.strike)} />
           <KV k="Moneyness" v={moneyness} vCls="text-brand-300" />
-          <KV k="Call LTP" v={isNum(row.call_ltp) ? `₹${fmtNum(row.call_ltp, 2)}` : '—'} vCls="text-orange-300" />
-          <KV k="Put LTP" v={isNum(row.put_ltp) ? `₹${fmtNum(row.put_ltp, 2)}` : '—'} vCls="text-emerald-300" />
-          <KV k="Call OI" v={toCrore(row.ce_oi)} vCls="text-orange-300" />
-          <KV k="Put OI" v={toCrore(row.pe_oi)} vCls="text-emerald-300" />
-          <KV k="CE IV" v={isNum(row.call_iv) ? `${fmtNum(row.call_iv, 1)}` : '—'} />
-          <KV k="PE IV" v={isNum(row.put_iv) ? `${fmtNum(row.put_iv, 1)}` : '—'} />
+          <KV k="Call LTP" v={isNum(rowLTP(row, 'ce')) ? `₹${fmtNum(rowLTP(row, 'ce'), 2)}` : '—'} vCls="text-orange-300" />
+          <KV k="Put LTP" v={isNum(rowLTP(row, 'pe')) ? `₹${fmtNum(rowLTP(row, 'pe'), 2)}` : '—'} vCls="text-emerald-300" />
+          <KV k="Call OI" v={toCrore(ceOi)} vCls="text-orange-300" />
+          <KV k="Put OI" v={toCrore(peOi)} vCls="text-emerald-300" />
+          <KV k="CE IV" v={isNum(rowIV(row, 'ce')) ? fmtNum(rowIV(row, 'ce'), 1) : '—'} />
+          <KV k="PE IV" v={isNum(rowIV(row, 'pe')) ? fmtNum(rowIV(row, 'pe'), 1) : '—'} />
           <KV k="PCR (OI)" v={isNum(pcr) ? fmtNum(pcr, 2) : '—'}
             vCls={isNum(pcr) ? (pcr >= 1 ? 'text-emerald-300' : 'text-orange-300') : ''} />
           <KV k="ΔOI today" v={(
             <span>
-              <span className="text-orange-300 mono">CE {isNum(row.ce_oi_chg) ? fmtNum(row.ce_oi_chg / 1e5, 2) : '—'}L</span>
+              <span className="text-orange-300 mono">CE {isNum(ceChg) ? `${ceChg >= 0 ? '+' : ''}${fmtNum(ceChg / 1e5, 2)}L` : '—'}</span>
               <span className="text-gray-500"> · </span>
-              <span className="text-emerald-300 mono">PE {isNum(row.pe_oi_chg) ? fmtNum(row.pe_oi_chg / 1e5, 2) : '—'}L</span>
+              <span className="text-emerald-300 mono">PE {isNum(peChg) ? `${peChg >= 0 ? '+' : ''}${fmtNum(peChg / 1e5, 2)}L` : '—'}</span>
             </span>
           )} />
+          {(rowBuildup(row, 'ce') || rowBuildup(row, 'pe')) && (
+            <KV k="Buildup" v={(
+              <span className="text-[11px]">
+                <span className="text-orange-300">CE: {rowBuildup(row, 'ce') || '—'}</span>
+                <span className="text-gray-500"> · </span>
+                <span className="text-emerald-300">PE: {rowBuildup(row, 'pe') || '—'}</span>
+              </span>
+            )} />
+          )}
         </div>
       )}
     </div>
@@ -190,44 +439,65 @@ function Stat2({ label, value, sub }) {
 function OIDistribution({ snap, onStrike }) {
   const rows = snap?.rows || [];
   const spot = snap?.spot;
-  const topCe = topN(rows, 'ce_oi', 1)[0];
-  const topPe = topN(rows, 'pe_oi', 1)[0];
-  const data = useMemo(() => [...rows].sort((a, b) => a.strike - b.strike).map((r) => ({
-    strike: Number(r.strike),
-    ce: Number(r.ce_oi || 0),
-    pe: Number(r.pe_oi || 0),
-    isTopCe: topCe && Number(r.strike) === Number(topCe.strike),
-    isTopPe: topPe && Number(r.strike) === Number(topPe.strike),
-  })), [rows, topCe, topPe]);
+  const Z = snap?.analysis?.zones || {};
+  const topCeStrike = Z.resistance?.[0]?.anchor;
+  const topPeStrike = Z.support?.[0]?.anchor;
+  const data = useMemo(() => [...rows].sort((a, b) => a.strike - b.strike).map((r) => {
+    const ce = rowOI(r, 'ce') || 0;
+    const pe = rowOI(r, 'pe') || 0;
+    return {
+      strike: Number(r.strike),
+      ce, pe,
+      // Render PE as a negative bar so CE sits above zero, PE below — standard chain look.
+      pe_neg: -pe,
+      isTopCe: topCeStrike && Number(r.strike) === Number(topCeStrike),
+      isTopPe: topPeStrike && Number(r.strike) === Number(topPeStrike),
+    };
+  }), [rows, topCeStrike, topPeStrike]);
+  if (!data.length) {
+    return (
+      <div className="card !p-4 space-y-2">
+        <div className="text-[13px] font-semibold text-gray-100 flex items-center gap-2">
+          <Target className="w-4 h-4 text-brand-300" />OI Distribution
+        </div>
+        <Empty>No strike data in the snapshot yet.</Empty>
+      </div>
+    );
+  }
   return (
     <div className="card !p-4 space-y-2">
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-2 text-[13px] font-semibold text-gray-100">
           <Target className="w-4 h-4 text-brand-300" />OI Distribution
-          <Tip text="Bars show CE OI (orange, upper) and PE OI (emerald, lower) per strike. The #1 wall and #1 floor glow." />
+          <Tip text="Bars show CE OI (orange, above zero) and PE OI (emerald, below zero) per strike. The #1 ceiling and #1 floor glow brighter." />
         </div>
         <div className="flex items-center gap-2 text-[10.5px] text-gray-500">
           <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-sm bg-orange-500" />CE OI</span>
           <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-sm bg-emerald-500" />PE OI</span>
         </div>
       </div>
-      <div style={{ width: '100%', height: 260 }}>
+      <div style={{ width: '100%', height: 280 }}>
         <ResponsiveContainer>
           <BarChart data={data} margin={{ top: 10, right: 10, left: 0, bottom: 0 }}
             onClick={(e) => { if (e?.activeLabel != null) onStrike?.(Number(e.activeLabel)); }}>
             <CartesianGrid stroke="#232f43" strokeDasharray="3 3" />
             <XAxis dataKey="strike" tick={{ fontSize: 9, fill: '#6b7280' }} />
-            <YAxis tick={{ fontSize: 9, fill: '#6b7280' }} tickFormatter={toCrore} />
-            <Tooltip contentStyle={{ background: '#0b1220', border: '1px solid #232f43', fontSize: 12 }}
-              formatter={(v, n) => [toCrore(v), n === 'ce' ? 'CE OI' : 'PE OI']}
+            <YAxis tick={{ fontSize: 9, fill: '#6b7280' }}
+              tickFormatter={(v) => toCrore(Math.abs(v))} />
+            <Tooltip
+              contentStyle={{ background: '#0b1220', border: '1px solid #232f43', fontSize: 12 }}
+              formatter={(v, n) => [toCrore(Math.abs(v)), n === 'ce' ? 'CE OI' : 'PE OI']}
               labelFormatter={(l) => `Strike ${fmtInt(l)}`} />
-            {isNum(spot) && <ReferenceLine x={Math.round(spot / 50) * 50} stroke="#3987e5" strokeDasharray="3 3"
-              label={{ value: `SPOT ${fmtInt(spot)}`, position: 'top', fill: '#3987e5', fontSize: 10 }} />}
-            <Bar dataKey="ce" stackId="x">
-              {data.map((d, i) => <Cell key={i} fill={d.isTopCe ? '#ff6b35' : '#d95926'} opacity={d.isTopCe ? 1 : 0.7} />)}
+            <ReferenceLine y={0} stroke="#6b7280" />
+            {isNum(spot) && (
+              <ReferenceLine x={Math.round(spot / 50) * 50} stroke="#3987e5" strokeDasharray="3 3"
+                label={{ value: `SPOT ${fmtInt(spot)}`, position: 'top', fill: '#3987e5', fontSize: 10 }} />
+            )}
+            <Bar dataKey="ce">
+              {data.map((d, i) => <Cell key={i} fill={d.isTopCe ? '#ff6b35' : '#d95926'} opacity={d.isTopCe ? 1 : 0.75} />)}
             </Bar>
-            <Bar dataKey="pe" stackId="x">
-              {data.map((d, i) => <Cell key={i} fill={d.isTopPe ? '#2dd4a0' : '#199e70'} opacity={d.isTopPe ? 1 : 0.7} />)}
+            <Bar dataKey="pe_neg">
+              {data.map((d, i) => <Cell key={i} fill={d.isTopPe ? '#2dd4a0' : '#199e70'} opacity={d.isTopPe ? 1 : 0.75} />)}
             </Bar>
           </BarChart>
         </ResponsiveContainer>
@@ -239,44 +509,44 @@ function OIDistribution({ snap, onStrike }) {
 /* ── Conditional Scenarios ────────────────────────────────────────── */
 
 function ConditionalScenarios({ snap, triggerMargin = 60 }) {
-  const rows = snap?.rows || [];
+  const Z = snap?.analysis?.zones || {};
   const spot = snap?.spot;
-  const resistances = topN(rows, 'ce_oi', 3);
-  const supports = topN(rows, 'pe_oi', 3);
-  const wallCE = resistances[0];
-  const nextCE = resistances[1];
-  const wallPE = supports[0];
-  const nextPE = supports[1];
+  const resZones = Z.resistance || [];
+  const supZones = Z.support || [];
+  const wallCE = resZones[0];
+  const nextCE = resZones[1];
+  const wallPE = supZones[0];
+  const nextPE = supZones[1];
   if (!isNum(spot) || !wallCE || !wallPE) {
-    return <div className="card !p-4 text-[12px] text-gray-500">Scenarios appear once walls are detected.</div>;
+    return <div className="card !p-4 text-[12px] text-gray-500">Scenarios appear once the OI Lab analyser prints both a resistance and a support zone.</div>;
   }
   return (
     <div className="grid gap-3 md:grid-cols-2">
       <ScenarioCard
         kind="up"
         title="Upar ka raasta"
-        subtitle={`Trigger: Spot 15-min close above ${fmtInt(wallCE.strike)}`}
+        subtitle={`Trigger: 15-min close above ${fmtInt(wallCE.anchor)}`}
         levels={[
-          { label: 'Agli call', value: nextCE?.strike, tag: nextCE ? toCrore(nextCE.ce_oi) : '—', color: 'text-gray-300' },
-          { label: `${toCrore(wallCE.ce_oi)} Call deewar`, value: wallCE.strike, tag: '#1 Wall', color: 'text-red-300', hero: true },
+          { label: 'Agli call', value: nextCE?.anchor, tag: nextCE ? `str ${Math.round(nextCE.strength)}` : '—', color: 'text-gray-300' },
+          { label: `Call deewar`, value: wallCE.anchor, tag: `str ${Math.round(wallCE.strength)}`, color: 'text-red-300', hero: true },
           { label: 'Trigger', value: Math.round((spot + triggerMargin / 2) / 10) * 10, tag: `+${Math.round(triggerMargin / 2)} pts`, color: 'text-amber-300' },
           { label: 'Spot', value: spot, tag: 'now', color: 'text-sky-300' },
-          { label: 'Put floor', value: wallPE.strike, tag: toCrore(wallPE.pe_oi), color: 'text-emerald-300' },
+          { label: 'Put floor', value: wallPE.anchor, tag: `str ${Math.round(wallPE.strength)}`, color: 'text-emerald-300' },
         ]}
-        verdict={`A 15-minute close above ${fmtInt(wallCE.strike)} means the ${toCrore(wallCE.ce_oi)} call wall has cracked. Next supply sits at ${nextCE ? fmtInt(nextCE.strike) : '—'}.`}
+        verdict={`A 15-minute close above ${fmtInt(wallCE.anchor)} cracks the main call wall. Next supply sits at ${nextCE ? fmtInt(nextCE.anchor) : 'unmapped — open skies'}.`}
       />
       <ScenarioCard
         kind="down"
         title="Niche ka raasta"
-        subtitle={`Trigger: Spot 15-min close below ${fmtInt(wallPE.strike)}`}
+        subtitle={`Trigger: 15-min close below ${fmtInt(wallPE.anchor)}`}
         levels={[
-          { label: 'Call ceiling', value: wallCE.strike, tag: toCrore(wallCE.ce_oi), color: 'text-red-300' },
+          { label: 'Call ceiling', value: wallCE.anchor, tag: `str ${Math.round(wallCE.strength)}`, color: 'text-red-300' },
           { label: 'Spot', value: spot, tag: 'now', color: 'text-sky-300' },
           { label: 'Trigger', value: Math.round((spot - triggerMargin / 2) / 10) * 10, tag: `−${Math.round(triggerMargin / 2)} pts`, color: 'text-amber-300' },
-          { label: `${toCrore(wallPE.pe_oi)} Put floor`, value: wallPE.strike, tag: '#1 Floor', color: 'text-emerald-300', hero: true },
-          { label: 'Agla put', value: nextPE?.strike, tag: nextPE ? toCrore(nextPE.pe_oi) : '—', color: 'text-gray-300' },
+          { label: `Put floor`, value: wallPE.anchor, tag: `str ${Math.round(wallPE.strength)}`, color: 'text-emerald-300', hero: true },
+          { label: 'Agla put', value: nextPE?.anchor, tag: nextPE ? `str ${Math.round(nextPE.strength)}` : '—', color: 'text-gray-300' },
         ]}
-        verdict={`A 15-minute close below ${fmtInt(wallPE.strike)} means the ${toCrore(wallPE.pe_oi)} put floor has given way. Next demand sits at ${nextPE ? fmtInt(nextPE.strike) : '—'}.`}
+        verdict={`A 15-minute close below ${fmtInt(wallPE.anchor)} breaks the put floor. Next demand sits at ${nextPE ? fmtInt(nextPE.anchor) : 'unmapped — open air'}.`}
       />
     </div>
   );
@@ -290,11 +560,9 @@ function ScenarioCard({ kind, title, subtitle, levels, verdict }) {
   return (
     <div className="card !p-4 space-y-3">
       <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <span className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md border text-[11.5px] font-semibold uppercase tracking-wider ${chipCls}`}>
-            <Icon className="w-3.5 h-3.5" />{title}
-          </span>
-        </div>
+        <span className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md border text-[11.5px] font-semibold uppercase tracking-wider ${chipCls}`}>
+          <Icon className="w-3.5 h-3.5" />{title}
+        </span>
       </div>
       <div className="text-[12px] text-gray-400">{subtitle}</div>
       <div className="relative py-2">
@@ -319,113 +587,94 @@ function ScenarioCard({ kind, title, subtitle, levels, verdict }) {
   );
 }
 
-/* ── Cipher-style Verdict ─────────────────────────────────────────── */
-
-function CipherVerdict({ snap }) {
-  const A = snap?.analysis || {};
-  const bias = A.bias || {};
-  const score = Number(bias.score || 0);
-  const confidence = Math.min(99, Math.max(10, Math.round(50 + Math.abs(score) * 0.8)));
-  const isBull = score >= 10;
-  const isBear = score <= -10;
-  const tagCls = isBull
-    ? 'border-emerald-500/60 bg-emerald-500/15 text-emerald-300'
-    : isBear
-      ? 'border-red-500/60 bg-red-500/15 text-red-300'
-      : 'border-surface-3 bg-surface-2 text-gray-300';
-  const headline = isBull
-    ? 'SUPPORT POSITIONING IS BUILDING'
-    : isBear
-      ? 'RESISTANCE POSITIONING IS BUILDING'
-      : 'POSITIONING IS BALANCED';
-  const bullets = (A.narrative && A.narrative.length) ? A.narrative : [];
-  return (
-    <div className="card !p-4 space-y-3">
-      <div className="flex flex-wrap items-center gap-2 justify-between">
-        <div className="flex items-center gap-2">
-          <Sparkles className="w-4 h-4 text-brand-300" />
-          <span className="text-[13px] font-semibold text-gray-100">Cipher-style Verdict</span>
-          <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[10.5px] uppercase tracking-wider font-semibold ${tagCls}`}>
-            <Zap className="w-3 h-3" />{headline}
-          </span>
-        </div>
-        <div className="flex items-center gap-2">
-          <span className="text-[10.5px] uppercase tracking-wider text-gray-500">Activity confidence</span>
-          <span className={`px-2 py-0.5 rounded border text-[12px] font-bold mono ${
-            confidence >= 80 ? 'border-emerald-500/60 bg-emerald-500/15 text-emerald-300'
-              : confidence >= 60 ? 'border-amber-500/60 bg-amber-500/15 text-amber-300'
-              : 'border-surface-3 bg-surface-2 text-gray-400'}`}>
-            {confidence}%
-          </span>
-        </div>
-      </div>
-      {bullets.length > 0 && (
-        <ul className="space-y-1.5">
-          {bullets.slice(0, 5).map((t, i) => (
-            <li key={i} className="flex gap-2 text-[12.5px] leading-snug text-gray-300">
-              <ChevronRight className="w-3.5 h-3.5 text-brand-400 mt-0.5 shrink-0" />
-              <span>{t}</span>
-            </li>
-          ))}
-        </ul>
-      )}
-      <div className="text-[10.5px] text-gray-500 italic border-t border-surface-3/60 pt-2">
-        Educational market analysis. Not investment advice.
-      </div>
-    </div>
-  );
-}
-
-/* ── BIGGEST CHANGES (today's deltas) ─────────────────────────────── */
+/* ── BIGGEST CHANGES — Cipher style ───────────────────────────────── */
 
 function BiggestChanges({ snap }) {
   const rows = snap?.rows || [];
-  const topPut = [...rows].filter((r) => isNum(r.pe_oi_chg) && r.pe_oi_chg > 0)
-    .sort((a, b) => b.pe_oi_chg - a.pe_oi_chg).slice(0, 3);
-  const topCall = [...rows].filter((r) => isNum(r.ce_oi_chg) && r.ce_oi_chg !== 0)
-    .sort((a, b) => Math.abs(b.ce_oi_chg) - Math.abs(a.ce_oi_chg)).slice(0, 3);
-  if (!topPut.length && !topCall.length) return null;
+  const spot = snap?.spot;
+  // decorate each row with oi, oi_chg, pct_chg for both sides
+  const items = rows.map((r) => {
+    const peOi = rowOI(r, 'pe') || 0;
+    const peChg = rowOIChg(r, 'pe') || 0;
+    const ceOi = rowOI(r, 'ce') || 0;
+    const ceChg = rowOIChg(r, 'ce') || 0;
+    // yesterday OI = today OI - today change (so "left" / "retained" = what's still in place)
+    const pePrev = peOi - peChg;
+    const cePrev = ceOi - ceChg;
+    const pePct = pePrev > 0 ? (peChg / pePrev) * 100 : null;
+    const cePct = cePrev > 0 ? (ceChg / cePrev) * 100 : null;
+    return { strike: Number(r.strike), peOi, peChg, pePct, peBuildup: rowBuildup(r, 'pe'),
+             ceOi, ceChg, cePct, ceBuildup: rowBuildup(r, 'ce') };
+  });
+
+  const topPuts = items.filter((x) => Math.abs(x.peChg) >= 1000)
+    .sort((a, b) => Math.abs(b.peChg) - Math.abs(a.peChg)).slice(0, 5);
+  const topCalls = items.filter((x) => Math.abs(x.ceChg) >= 1000)
+    .sort((a, b) => Math.abs(b.ceChg) - Math.abs(a.ceChg)).slice(0, 5);
+
+  if (!topPuts.length && !topCalls.length) {
+    return null;
+  }
+
+  const labelFor = (sideBuildup, chg) => {
+    if (sideBuildup) return sideBuildup;
+    if (chg > 0) return 'Writing';
+    if (chg < 0) return 'Short Covering';
+    return '—';
+  };
+
+  const PutRow = ({ x }) => (
+    <li className="grid grid-cols-[1fr_auto_auto_auto] items-center gap-2 px-2.5 py-1.5 rounded-md border border-surface-3 bg-surface-2/60 text-[12px]">
+      <span className="mono text-gray-100">{fmtInt(x.strike)} PE</span>
+      <span className="mono text-gray-300">{toCrore(x.peOi).replace('Cr', '').replace('L', '')} {x.peOi >= 1e7 ? 'Cr' : 'L'}</span>
+      <span className={`mono font-semibold ${x.peChg >= 0 ? 'text-emerald-300' : 'text-red-300'}`}>
+        {pctStr(x.pePct)}
+      </span>
+      <span className="text-[10.5px] text-emerald-300/80 text-right">{labelFor(x.peBuildup, x.peChg)}</span>
+    </li>
+  );
+  const CallRow = ({ x }) => (
+    <li className="grid grid-cols-[1fr_auto_auto_auto] items-center gap-2 px-2.5 py-1.5 rounded-md border border-surface-3 bg-surface-2/60 text-[12px]">
+      <span className="mono text-gray-100">{fmtInt(x.strike)} CE</span>
+      <span className="mono text-gray-300">{toCrore(x.ceOi).replace('Cr', '').replace('L', '')} {x.ceOi >= 1e7 ? 'Cr' : 'L'}</span>
+      <span className={`mono font-semibold ${x.ceChg >= 0 ? 'text-red-300' : 'text-emerald-300'}`}>
+        {pctStr(x.cePct)}
+      </span>
+      <span className="text-[10.5px] text-red-300/80 text-right">{labelFor(x.ceBuildup, x.ceChg)}</span>
+    </li>
+  );
+
   return (
     <div className="card !p-4 space-y-3">
-      <div className="text-[13px] font-semibold text-gray-100 flex items-center gap-2">
-        <Activity className="w-4 h-4 text-brand-300" />Biggest Changes
-        <Tip text="Strikes with the largest OI change since yesterday's close. Puts added at/below the money = fresh support. Calls cut at/above the money = short covering." />
+      <div className="flex items-center gap-2 text-[13px] font-semibold text-gray-100">
+        <Flame className="w-4 h-4 text-brand-300" />Biggest Changes
+        <Tip text="Strikes with the largest OI move since yesterday's close. Puts added at/below spot = fresh support. Calls cut at/above spot = short covering (bullish). Percent is move vs yesterday's OI at that strike." />
       </div>
-      {topPut.length > 0 && (
+      <div className="grid gap-3 md:grid-cols-2">
         <div>
-          <div className="text-[10.5px] uppercase tracking-wider text-emerald-300/90 font-semibold mb-1">Puts (fresh OI)</div>
-          <ChangeList rows={topPut} field="pe_oi_chg" sign="+" color="text-emerald-300" />
+          <div className="text-[10.5px] uppercase tracking-wider text-emerald-300/90 font-semibold mb-1 grid grid-cols-[1fr_auto_auto_auto] gap-2 px-2.5">
+            <span>Puts</span><span>OI</span><span>Δ%</span><span className="text-right">Tag</span>
+          </div>
+          <ol className="space-y-1">
+            {topPuts.length ? topPuts.map((x) => <PutRow key={x.strike} x={x} />)
+              : <li className="text-[11.5px] text-gray-500 px-2 py-2">No material put moves yet.</li>}
+          </ol>
         </div>
-      )}
-      {topCall.length > 0 && (
         <div>
-          <div className="text-[10.5px] uppercase tracking-wider text-red-300/90 font-semibold mb-1">Calls (OI move)</div>
-          <ChangeList rows={topCall} field="ce_oi_chg" sign="±" color="text-red-300" />
+          <div className="text-[10.5px] uppercase tracking-wider text-red-300/90 font-semibold mb-1 grid grid-cols-[1fr_auto_auto_auto] gap-2 px-2.5">
+            <span>Calls</span><span>OI</span><span>Δ%</span><span className="text-right">Tag</span>
+          </div>
+          <ol className="space-y-1">
+            {topCalls.length ? topCalls.map((x) => <CallRow key={x.strike} x={x} />)
+              : <li className="text-[11.5px] text-gray-500 px-2 py-2">No material call moves yet.</li>}
+          </ol>
         </div>
-      )}
+      </div>
     </div>
   );
 }
 
-function ChangeList({ rows, field, sign, color }) {
-  return (
-    <ol className="space-y-1">
-      {rows.map((r) => {
-        const v = Number(r[field] || 0);
-        const label = sign === '+' ? 'Put Writing' : (v > 0 ? 'Call Writing' : 'Call Short Covering');
-        return (
-          <li key={r.strike} className="flex items-center justify-between px-2.5 py-1.5 rounded-md border border-surface-3 bg-surface-2/60 text-[12px]">
-            <span className="mono text-gray-100">{fmtInt(r.strike)} {field === 'pe_oi_chg' ? 'PE' : 'CE'}</span>
-            <span className={`mono font-semibold ${color}`}>{v >= 0 ? '+' : ''}{fmtNum(v / 1e5, 2)}L</span>
-            <span className="text-[10.5px] text-gray-500">{label}</span>
-          </li>
-        );
-      })}
-    </ol>
-  );
-}
-
-/* ── Pattern Scanner ──────────────────────────────────────────────── */
+/* ── Pattern Scanner (unchanged — talks to its own endpoint) ──────── */
 
 function PatternScanner({ indexKey }) {
   const [interval, setInterval_] = useState(15);
@@ -455,7 +704,6 @@ function PatternScanner({ indexKey }) {
   const chartKeys = ['double_top','double_bottom','rectangle'];
   const recent = (data?.recent || []).filter((c) =>
     selected.size === 0 || c.patterns.some((p) => selected.has(p)));
-
   const toneCls = (t) => t === 'bullish' ? 'text-emerald-300' : t === 'bearish' ? 'text-red-300' : 'text-amber-300';
   const dotCls = (t) => t === 'bullish' ? 'bg-emerald-400' : t === 'bearish' ? 'bg-red-400' : 'bg-amber-400';
 
@@ -464,7 +712,6 @@ function PatternScanner({ indexKey }) {
       <div className="flex items-center justify-between flex-wrap gap-2">
         <div className="flex items-center gap-2 text-[13px] font-semibold text-gray-100">
           <Search className="w-4 h-4 text-brand-300" />Pattern Scanner
-          <Tip text="Candlestick + light-touch chart-pattern scan on stored index OHLC. Change the interval to scan 1m, 5m, 15m or daily bars." />
         </div>
         <div className="flex items-center gap-2">
           <select className="input-field !py-1 !px-2 text-[12px]" value={interval} onChange={(e) => setInterval_(Number(e.target.value))}>
@@ -514,17 +761,13 @@ function PatternScanner({ indexKey }) {
                 </button>
               ))}
             </div>
-            <div className="text-[10.5px] text-gray-500 mt-2">
-              Click a pattern to filter the "latest hits" list below. Click again to clear it.
-            </div>
           </div>
         </div>
       )}
       {data?.available && recent.length > 0 && (
         <div>
           <div className="text-[10.5px] uppercase tracking-wider text-gray-500 mb-1 mt-2">
-            Latest hits ({recent.length})
-            {data.interval_min ? ` · ${data.interval_min}m bars` : ''}
+            Latest hits ({recent.length}){data.interval_min ? ` · ${data.interval_min}m bars` : ''}
           </div>
           <div className="overflow-x-auto border border-surface-3 rounded-lg">
             <table className="w-full text-[12px]">
@@ -563,27 +806,11 @@ function PatternScanner({ indexKey }) {
           </div>
         </div>
       )}
-      {data?.available && (data.chart_patterns || []).length > 0 && (
-        <div className="text-[11.5px] text-gray-400 border-t border-surface-3/60 pt-2">
-          <div className="text-[10.5px] uppercase tracking-wider text-gray-500 mb-1">Chart pattern hits</div>
-          <ul className="space-y-1">
-            {data.chart_patterns.map((cp, i) => (
-              <li key={i} className="flex items-center gap-2">
-                <span className={`w-1.5 h-1.5 rounded-full ${dotCls(tones[cp.pattern])}`} />
-                <span className={toneCls(tones[cp.pattern]) + ' font-semibold'}>{labels[cp.pattern]}</span>
-                <span className="text-gray-500">{cp.from?.replace('T', ' ').slice(0, 16)} → {cp.to?.replace('T', ' ').slice(0, 16)}</span>
-                {isNum(cp.level) && <span className="mono text-gray-300">@ {fmtNum(cp.level, 2)}</span>}
-                {isNum(cp.level_hi) && <span className="mono text-gray-300">range {fmtNum(cp.level_lo, 2)}–{fmtNum(cp.level_hi, 2)}</span>}
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
     </div>
   );
 }
 
-/* ── Footprint (approximated) ─────────────────────────────────────── */
+/* ── Footprint ────────────────────────────────────────────────────── */
 
 function Footprint({ indexKey }) {
   const [day, setDay] = useState(() => new Date().toISOString().slice(0, 10));
@@ -614,7 +841,6 @@ function Footprint({ indexKey }) {
         <div className="flex items-center gap-2 text-[13px] font-semibold text-gray-100">
           <Fingerprint className="w-4 h-4 text-brand-300" />Footprint
           <span className="px-1.5 py-0.5 rounded text-[9.5px] font-semibold uppercase tracking-wider bg-amber-500/15 text-amber-300">approx</span>
-          <Tip text="Per-bar buy / sell volume is split by where the close sat inside the bar's range. This is a proxy — true tick-level order flow is not stored, so treat the numbers as directional, not exact." />
         </div>
         <div className="flex items-center gap-2">
           <input type="date" className="input-field !py-1 !px-2 text-[12px]" value={day} onChange={(e) => setDay(e.target.value)} />
@@ -692,7 +918,7 @@ function Replay({ indexKey }) {
   const [data, setData] = useState(null);
   const [cursor, setCursor] = useState(0);
   const [playing, setPlaying] = useState(false);
-  const [speed, setSpeed] = useState(4); // bars/sec
+  const [speed, setSpeed] = useState(4);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
   const timer = useRef(null);
@@ -704,7 +930,7 @@ function Replay({ indexKey }) {
         if (!day && r.sessions?.length) setDay(r.sessions[0].date);
       }
     }).catch(() => {});
-  }, [indexKey]);     // eslint-disable-line react-hooks/exhaustive-deps
+  }, [indexKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const load = useCallback(async () => {
     if (!day) return;
@@ -737,7 +963,6 @@ function Replay({ indexKey }) {
       <div className="flex items-center justify-between flex-wrap gap-2">
         <div className="flex items-center gap-2 text-[13px] font-semibold text-gray-100">
           <PlayCircle className="w-4 h-4 text-brand-300" />Replay
-          <Tip text="Minute-by-minute playback of the OI Lab's recorded bias tape (score + spot). Scrub with the slider or press play." />
         </div>
         <div className="flex items-center gap-2">
           <select className="input-field !py-1 !px-2 text-[12px]" value={day} onChange={(e) => setDay(e.target.value)}>
@@ -771,8 +996,7 @@ function Replay({ indexKey }) {
           {cur && (
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
               <Stat2 label="Time" value={cur.time} />
-              <Stat2 label="Score" value={isNum(cur.score) ? fmtNum(cur.score, 1) : '—'}
-                sub={cur.label || ''} />
+              <Stat2 label="Score" value={isNum(cur.score) ? fmtNum(cur.score, 1) : '—'} sub={cur.label || ''} />
               <Stat2 label="Spot" value={isNum(cur.spot) ? fmtNum(cur.spot, 2) : '—'}
                 sub={data.open ? `open ${fmtNum(data.open, 2)}` : ''} />
               <Stat2 label="PCR / Pain" value={`${isNum(cur.pcr_oi) ? fmtNum(cur.pcr_oi, 2) : '—'} · ${isNum(cur.max_pain) ? fmtInt(cur.max_pain) : '—'}`} />
@@ -805,7 +1029,7 @@ function Replay({ indexKey }) {
 
 export default function XRay2({ snap }) {
   const [strike, setStrike] = useState(null);
-  const [plus, setPlus] = useState(''); // 'patterns' | 'footprint' | 'replay' | ''
+  const [plus, setPlus] = useState('');
   if (!snap) return null;
   const spot = snap.spot;
   const indexKey = snap.index || snap.label || 'NIFTY';
@@ -822,7 +1046,7 @@ export default function XRay2({ snap }) {
       <div className="rounded-lg border border-brand-500/30 bg-brand-500/5 px-3 py-2 text-[12px] text-gray-300 flex items-start gap-2">
         <Sparkles className="w-4 h-4 text-brand-300 mt-0.5 shrink-0" />
         <div>
-          <b className="text-brand-300">OI X-Ray 2.0</b> — presentation-grade read of the SAME live snapshot the original X-Ray uses.
+          <b className="text-brand-300">OI X-Ray 2.0</b> — next-session read of the same live chain the original X-Ray uses.
           Nothing in the backend, the bias tape or the original X-Ray is touched by this view.
         </div>
       </div>
@@ -846,7 +1070,7 @@ export default function XRay2({ snap }) {
         </div>
       </div>
 
-      <CipherVerdict snap={snap} />
+      <QuantfluxVerdict snap={snap} />
 
       <div className="grid gap-3 xl:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)_minmax(0,1fr)]">
         <LiveZones snap={snap} onStrike={setStrike} />
