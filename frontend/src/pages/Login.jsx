@@ -137,7 +137,9 @@ export default function Login() {
   const isLogin = mode === 'login';
 
   return (
-    <div className="h-screen flex relative overflow-hidden bg-gradient-to-br from-black via-[#050807] to-surface-1">
+    <div className="login-force-dark h-screen flex relative overflow-hidden bg-gradient-to-br from-black via-[#050807] to-surface-1">
+      {/* Floating ambient emojis — slow drift upward, low opacity, pointer-events none. */}
+      <FloatingAmbient />
       {/* Ambient glows + grid span the whole page — one cohesive canvas, no hard seam */}
       <div className="absolute -top-32 -left-24 w-[32rem] h-[32rem] rounded-full bg-brand-500/10 blur-3xl animate-pulse pointer-events-none" />
       <div className="absolute top-1/3 left-[46%] -translate-x-1/2 w-[38rem] h-[38rem] rounded-full bg-brand-600/10 blur-3xl animate-pulse pointer-events-none" style={{ animationDelay: '1.2s' }} />
@@ -329,8 +331,8 @@ export default function Login() {
             </div>
           </div>
 
-        {/* Card */}
-        <div className="card">
+        {/* Card — glass panel, premium regardless of saved theme */}
+        <div className="glass-card p-6">
           {/* Tab toggle — only for login/register */}
           {(mode === 'login' || mode === 'register') && (
             <div className="flex rounded-lg bg-surface-2 p-1 mb-6">
@@ -391,7 +393,7 @@ export default function Login() {
                       value={fullName}
                       onChange={(e) => setFullName(e.target.value)}
                       placeholder="John Doe"
-                      className="input-field w-full pl-10"
+                      className="input-field glass-input w-full pl-10"
                     />
                   </div>
                 </div>
@@ -408,7 +410,7 @@ export default function Login() {
                       value={email}
                       onChange={(e) => setEmail(e.target.value)}
                       placeholder="you@example.com"
-                      className="input-field w-full pl-10"
+                      className="input-field glass-input w-full pl-10"
                       required={!isLogin}
                     />
                   </div>
@@ -426,7 +428,7 @@ export default function Login() {
                     onChange={(e) => setUsername(e.target.value)}
                     placeholder="Enter username"
                     autoComplete="username"
-                    className="input-field w-full pl-10"
+                    className="input-field glass-input w-full pl-10"
                     autoFocus
                   />
                 </div>
@@ -443,7 +445,7 @@ export default function Login() {
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder={isLogin ? 'Enter password' : 'Min 6 characters'}
                     autoComplete={isLogin ? 'current-password' : 'new-password'}
-                    className="input-field w-full pl-10 pr-10"
+                    className="input-field glass-input w-full pl-10 pr-10"
                   />
                   <button
                     type="button"
@@ -481,7 +483,7 @@ export default function Login() {
               <button
                 type="submit"
                 disabled={loading || !username || !password || (!isLogin && !email)}
-                className="w-full btn-primary flex items-center justify-center gap-2 py-3 text-sm font-semibold disabled:opacity-50 disabled:cursor-not-allowed"
+                className="w-full btn-primary glass-btn-primary rounded-lg flex items-center justify-center gap-2 py-3 text-sm font-semibold disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 {loading ? (
                   <Loader2 className="w-4 h-4 animate-spin" />
@@ -507,7 +509,7 @@ export default function Login() {
                     value={username}
                     onChange={(e) => setUsername(e.target.value)}
                     placeholder="Enter your username"
-                    className="input-field w-full pl-10"
+                    className="input-field glass-input w-full pl-10"
                     autoFocus
                   />
                 </div>
@@ -522,7 +524,7 @@ export default function Login() {
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
                     placeholder="you@example.com"
-                    className="input-field w-full pl-10"
+                    className="input-field glass-input w-full pl-10"
                     required
                   />
                 </div>
@@ -531,7 +533,7 @@ export default function Login() {
               <button
                 type="submit"
                 disabled={loading || !username || !email}
-                className="w-full btn-primary flex items-center justify-center gap-2 py-3 text-sm font-semibold disabled:opacity-50 disabled:cursor-not-allowed"
+                className="w-full btn-primary glass-btn-primary rounded-lg flex items-center justify-center gap-2 py-3 text-sm font-semibold disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 {loading ? (
                   <Loader2 className="w-4 h-4 animate-spin" />
@@ -568,7 +570,7 @@ export default function Login() {
                     onChange={(e) => setNewPassword(e.target.value)}
                     placeholder="Min 6 characters"
                     autoComplete="new-password"
-                    className="input-field w-full pl-10 pr-10"
+                    className="input-field glass-input w-full pl-10 pr-10"
                     autoFocus
                   />
                   <button
@@ -591,7 +593,7 @@ export default function Login() {
                     onChange={(e) => setConfirmPassword(e.target.value)}
                     placeholder="Re-enter password"
                     autoComplete="new-password"
-                    className="input-field w-full pl-10"
+                    className="input-field glass-input w-full pl-10"
                   />
                 </div>
               </div>
@@ -603,7 +605,7 @@ export default function Login() {
               <button
                 type="submit"
                 disabled={loading || !newPassword || !confirmPassword || newPassword !== confirmPassword}
-                className="w-full btn-primary flex items-center justify-center gap-2 py-3 text-sm font-semibold disabled:opacity-50 disabled:cursor-not-allowed"
+                className="w-full btn-primary glass-btn-primary rounded-lg flex items-center justify-center gap-2 py-3 text-sm font-semibold disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 {loading ? (
                   <Loader2 className="w-4 h-4 animate-spin" />
@@ -661,6 +663,46 @@ export default function Login() {
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+/** Low-opacity emojis slowly drift upward in the background of the login page.
+ *  Purely decorative — pointer-events disabled and respects reduced-motion. */
+function FloatingAmbient() {
+  // Pre-pick positions / delays / glyphs so the layout is stable across renders.
+  const items = React.useMemo(() => {
+    const glyphs = ['📈', '📊', '✨', '💹', '🪄', '🌠', '🔮', '💎', '⚡'];
+    const arr = [];
+    for (let i = 0; i < 14; i++) {
+      arr.push({
+        glyph: glyphs[i % glyphs.length],
+        left: Math.round((i * 73) % 100),
+        bottom: -10 - ((i * 37) % 40),
+        size: 18 + ((i * 13) % 26),
+        duration: 14 + ((i * 7) % 18),
+        delay: -((i * 11) % 20),
+        tilt: ((i * 19) % 24) - 12,
+      });
+    }
+    return arr;
+  }, []);
+  return (
+    <div className="absolute inset-0 overflow-hidden pointer-events-none z-0" aria-hidden="true">
+      {/* Soft aurora wash for depth */}
+      <div className="absolute inset-x-0 bottom-0 h-1/2 qf-pulse-slow"
+           style={{ background: 'radial-gradient(60% 60% at 50% 100%, rgba(59,130,246,0.15), transparent 70%)' }} />
+      {items.map((it, i) => (
+        <span key={i} className="qf-float"
+          style={{
+            left: `${it.left}%`, bottom: `${it.bottom}px`,
+            fontSize: `${it.size}px`, animationDuration: `${it.duration}s`,
+            animationDelay: `${it.delay}s`,
+            transform: `rotate(${it.tilt}deg)`,
+          }}>
+          {it.glyph}
+        </span>
+      ))}
     </div>
   );
 }

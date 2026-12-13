@@ -19,10 +19,10 @@ const SWATCH = {
   nord:     { bg: 'linear-gradient(135deg,#111720,#4c566a)',    ring: '#88c0d0' },
   mocha:    { bg: 'linear-gradient(135deg,#18110d,#644c3a)',    ring: '#d4a373' },
   bhagwa:   { bg: 'linear-gradient(135deg,#1f1004,#ff7a1a 65%,#ffb84d)', ring: '#ff9332' },
-  gerua:    { bg: 'linear-gradient(135deg,#1a0906,#c0492b 55%,#e07a40)', ring: '#d85a2a' },
   royal:    { bg: 'linear-gradient(135deg,#0f0a1f,#3f2676 55%,#d4af37)', ring: '#f2c94c' },
   crimson:  { bg: 'linear-gradient(135deg,#140405,#7a0b1a 55%,#d4af37)', ring: '#e11d48' },
   emerald:  { bg: 'linear-gradient(135deg,#031611,#0d6a4f 55%,#d4af37)', ring: '#2dd4a0' },
+  neon:     { bg: 'linear-gradient(135deg,#0a0318,#ff2bd6 45%,#00e5ff)',  ring: '#ff2bd6' },
   light:    { bg: 'linear-gradient(135deg,#f3f4f6,#d1d5db)',    ring: '#2563eb' },
   solar:    { bg: 'linear-gradient(135deg,#fbf5e8,#d4c096)',    ring: '#b45309' },
 };
@@ -100,10 +100,10 @@ export default function ThemePicker({ collapsed = false }) {
           </div>
           <div className="p-3 space-y-3 max-h-[70vh] overflow-y-auto">
             <ThemeGroup title="DARK" tint="text-brand-300"
-              items={themes.filter((t) => t.mode === 'dark' && !['bhagwa','gerua','royal','crimson','emerald'].includes(t.id))}
+              items={themes.filter((t) => t.mode === 'dark' && !['bhagwa','royal','crimson','emerald','neon'].includes(t.id))}
               theme={theme} setTheme={setTheme} setOpen={setOpen} />
             <ThemeGroup title="PUNCHY" tint="text-amber-300"
-              items={themes.filter((t) => ['bhagwa','gerua','royal','crimson','emerald'].includes(t.id))}
+              items={themes.filter((t) => ['bhagwa','royal','crimson','emerald','neon'].includes(t.id))}
               theme={theme} setTheme={setTheme} setOpen={setOpen} />
             <ThemeGroup title="LIGHT" tint="text-emerald-300"
               items={themes.filter((t) => t.mode === 'light')}

@@ -79,18 +79,18 @@ html.theme-bhagwa {
   --chart-tooltip-text: #ffe4bf;
 }
 
-/* GERUA — burnt ochre, reddish-brown earth */
-html.theme-gerua {
-  --surface-0: 22 8 5;        /* #160805 */
-  --surface-1: 42 16 11;      /* #2a100b */
-  --surface-2: 60 25 16;      /* #3c1910 */
-  --surface-3: 96 46 26;      /* #602e1a */
-  --surface-4: 150 76 40;     /* #964c28 */
-  --scrollbar-thumb: #c0492b;
-  --chart-grid: #602e1a;
-  --chart-axis: #e8a37a;
-  --chart-tooltip: #1a0806;
-  --chart-tooltip-text: #ffd8bf;
+/* NEON — cyberpunk magenta × cyan on deep black-purple */
+html.theme-neon {
+  --surface-0: 6 2 20;        /* #060214 */
+  --surface-1: 14 6 36;       /* #0e0624 */
+  --surface-2: 24 11 56;      /* #180b38 */
+  --surface-3: 70 22 110;     /* #46166e */
+  --surface-4: 130 44 176;    /* #822cb0 */
+  --scrollbar-thumb: #ff2bd6;
+  --chart-grid: #46166e;
+  --chart-axis: #00e5ff;
+  --chart-tooltip: #0a0320;
+  --chart-tooltip-text: #ffd4f5;
 }
 
 /* ROYAL GOLD — deep indigo/purple with regal gold */
@@ -206,23 +206,23 @@ body {
    The brand coloured text classes are left alone; only the neutral grays are nudged. */
 html.theme-bhagwa .text-gray-100,
 html.theme-bhagwa .text-gray-200,
-html.theme-gerua  .text-gray-100,
-html.theme-gerua  .text-gray-200,
 html.theme-crimson .text-gray-100,
 html.theme-crimson .text-gray-200 { color: #fff3e0; font-weight: 500; }
 html.theme-royal .text-gray-100,
 html.theme-royal .text-gray-200,
 html.theme-emerald .text-gray-100,
 html.theme-emerald .text-gray-200 { color: #fff6d1; font-weight: 500; }
+html.theme-neon .text-gray-100,
+html.theme-neon .text-gray-200 { color: #ffe0f8; font-weight: 500; }
 /* Mono numbers in punchy themes — give them a touch more weight so they punch */
-html.theme-bhagwa .mono, html.theme-gerua .mono, html.theme-crimson .mono,
-html.theme-royal .mono, html.theme-emerald .mono { font-weight: 600; }
-/* Brand ink in Royal/Crimson/Emerald should feel gold-tipped */
+html.theme-bhagwa .mono, html.theme-crimson .mono, html.theme-royal .mono,
+html.theme-emerald .mono, html.theme-neon .mono { font-weight: 600; }
+/* Brand ink in each punchy theme — tinted to match the palette */
 html.theme-royal .text-brand-300, html.theme-royal .text-brand-400,
 html.theme-crimson .text-brand-300, html.theme-crimson .text-brand-400,
 html.theme-emerald .text-brand-300, html.theme-emerald .text-brand-400 { color: #f2c94c; }
-html.theme-bhagwa .text-brand-300, html.theme-bhagwa .text-brand-400,
-html.theme-gerua .text-brand-300, html.theme-gerua .text-brand-400 { color: #ffb84d; }
+html.theme-bhagwa .text-brand-300, html.theme-bhagwa .text-brand-400 { color: #ffb84d; }
+html.theme-neon .text-brand-300, html.theme-neon .text-brand-400 { color: #00e5ff; text-shadow: 0 0 8px rgba(0,229,255,0.6); }
 
 /* Light-mode card depth & shadows */
 html.light .card,
@@ -357,4 +357,110 @@ html.light .bg-brand-600\/15 { background-color: rgb(17 137 252 / 0.12); }
 @keyframes slideIn {
   from { transform: translateX(18px); opacity: .6; }
   to   { transform: translateX(0);    opacity: 1; }
+}
+
+/* ── Login force-dark scope ──
+ * The Login page always renders with its curated dark palette, no matter which
+ * theme the user picked for the authed app. These overrides use !important so
+ * any theme class on <html> cannot bleed through and wash the page out. */
+.login-force-dark {
+  --surface-0: 10 14 23 !important;
+  --surface-1: 17 24 39 !important;
+  --surface-2: 26 34 52 !important;
+  --surface-3: 35 47 67 !important;
+  --surface-4: 45 58 82 !important;
+  --chart-grid: #232f43 !important;
+  --chart-axis: #9ca3af !important;
+  --chart-tooltip: #0b1220 !important;
+  --chart-tooltip-text: #e5e7eb !important;
+  color-scheme: dark;
+}
+.login-force-dark .text-white     { color: #ffffff !important; }
+.login-force-dark .text-gray-100  { color: #f3f4f6 !important; }
+.login-force-dark .text-gray-200  { color: #e5e7eb !important; }
+.login-force-dark .text-gray-300  { color: #d1d5db !important; }
+.login-force-dark .text-gray-400  { color: #9ca3af !important; }
+.login-force-dark .text-gray-500  { color: #6b7280 !important; }
+.login-force-dark .text-brand-300 { color: #60a5fa !important; text-shadow: none !important; }
+.login-force-dark .text-brand-400 { color: #3b82f6 !important; text-shadow: none !important; }
+.login-force-dark .text-brand-500 { color: #2563eb !important; }
+.login-force-dark .text-brand-600 { color: #1d4ed8 !important; }
+.login-force-dark .text-amber-100, .login-force-dark .text-amber-200,
+.login-force-dark .text-amber-300, .login-force-dark .text-amber-400 { color: #fcd34d !important; }
+.login-force-dark .mono { color: inherit !important; font-weight: 500 !important; }
+
+/* Glass card — translucent with backdrop blur. Scoped to .glass-card so other
+   uses of .card throughout the app stay untouched. */
+.glass-card {
+  position: relative;
+  background: linear-gradient(145deg, rgba(255,255,255,0.06), rgba(255,255,255,0.02));
+  backdrop-filter: blur(22px) saturate(140%);
+  -webkit-backdrop-filter: blur(22px) saturate(140%);
+  border: 1px solid rgba(255,255,255,0.12);
+  border-radius: 18px;
+  box-shadow:
+    0 20px 60px -20px rgba(0, 0, 0, 0.55),
+    inset 0 1px 0 rgba(255,255,255,0.08);
+}
+.glass-card::before {
+  content: '';
+  position: absolute; inset: 0; pointer-events: none; border-radius: inherit;
+  background: radial-gradient(1200px 400px at -10% -40%, rgba(59,130,246,0.18), transparent 50%),
+              radial-gradient(900px 350px at 120% 120%, rgba(168,85,247,0.14), transparent 55%);
+  opacity: 0.9;
+}
+.glass-input {
+  background: rgba(10, 16, 32, 0.45) !important;
+  border: 1px solid rgba(255,255,255,0.1) !important;
+  backdrop-filter: blur(8px);
+  color: #f3f4f6 !important;
+  transition: border-color 160ms ease, box-shadow 160ms ease, background-color 160ms ease;
+}
+.glass-input::placeholder { color: rgba(203,213,225,0.55) !important; }
+.glass-input:focus {
+  border-color: rgba(96,165,250,0.6) !important;
+  box-shadow: 0 0 0 3px rgba(96,165,250,0.18), 0 0 20px rgba(59,130,246,0.2);
+  background: rgba(10, 16, 32, 0.6) !important;
+}
+.glass-btn-primary {
+  background: linear-gradient(135deg, #2563eb 0%, #1e40af 60%, #7c3aed 100%) !important;
+  color: #fff !important;
+  border: 1px solid rgba(255,255,255,0.14) !important;
+  box-shadow: 0 10px 30px -10px rgba(59,130,246,0.6), inset 0 1px 0 rgba(255,255,255,0.18);
+  transition: transform 140ms ease, box-shadow 160ms ease, filter 160ms ease;
+}
+.glass-btn-primary:hover { filter: brightness(1.08); transform: translateY(-1px); }
+.glass-btn-primary:active { transform: translateY(0); filter: brightness(0.96); }
+
+/* ── Floating emoji / sparkle motion for the login page ── */
+@keyframes qf-float-up {
+  0%   { transform: translate3d(0, 0, 0) rotate(0);    opacity: 0; }
+  10%  { opacity: 0.55; }
+  60%  { opacity: 0.55; }
+  100% { transform: translate3d(0, -140px, 0) rotate(18deg); opacity: 0; }
+}
+.qf-float {
+  position: absolute; will-change: transform, opacity;
+  animation: qf-float-up linear infinite;
+  pointer-events: none; user-select: none;
+  filter: drop-shadow(0 4px 10px rgba(0,0,0,0.5));
+}
+@keyframes qf-pulse-slow {
+  0%, 100% { opacity: 0.35; transform: scale(1); }
+  50%      { opacity: 0.7;  transform: scale(1.06); }
+}
+.qf-pulse-slow { animation: qf-pulse-slow 6s ease-in-out infinite; }
+
+@keyframes qf-shimmer {
+  0%   { background-position: -220% 0; }
+  100% { background-position: 220% 0; }
+}
+.qf-shimmer-text {
+  background: linear-gradient(90deg, #60a5fa 0%, #c4b5fd 20%, #fff 40%, #c4b5fd 60%, #60a5fa 80%);
+  background-size: 220% 100%;
+  -webkit-background-clip: text; background-clip: text; color: transparent;
+  animation: qf-shimmer 6s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .qf-float, .qf-pulse-slow, .qf-shimmer-text { animation: none; }
 }
