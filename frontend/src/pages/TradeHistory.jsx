@@ -13,6 +13,8 @@ import {
   X,
   ChevronDown,
   ChevronRight,
+  ChevronsDown,
+  ChevronsRight,
   BarChart3,
 } from 'lucide-react';
 
@@ -231,26 +233,69 @@ export default function TradeHistory() {
       if (!worstDay || s.pnl < worstDay.pnl) worstDay = { date: d.date, pnl: s.pnl };
     }
     const winRate = days > 0 ? (winDays / days) * 100 : null;
-    return { days, filled, buyVal, sellVal, totalPnl, winDays, lossDays, bestDay, worstDay, winRate, perDay };
+    // Advanced analytics
+    const avgDayPnl = days > 0 ? totalPnl / days : null;
+    const wins = perDay.filter((d) => d.pnl > 0).map((d) => d.pnl);
+    const losses = perDay.filter((d) => d.pnl < 0).map((d) => d.pnl);
+    const avgWin = wins.length ? wins.reduce((s, v) => s + v, 0) / wins.length : null;
+    const avgLoss = losses.length ? losses.reduce((s, v) => s + v, 0) / losses.length : null;
+    // Expectancy = avg win $ × win_rate − avg loss $ × loss_rate (classic trader metric)
+    const expectancy = (avgWin != null && avgLoss != null && days > 0)
+      ? (avgWin * (winDays / days)) + (avgLoss * (lossDays / days))
+      : avgDayPnl;
+    const profitFactor = (losses.length && avgLoss !== 0)
+      ? Math.abs(wins.reduce((s, v) => s + v, 0) / losses.reduce((s, v) => s + v, 0))
+      : null;
+    // Streak: perDay is newest-first (since history is newest-first)
+    let currentStreakLen = 0, currentStreakSign = 0;
+    for (const d of perDay) {
+      const sign = d.pnl > 0 ? 1 : d.pnl < 0 ? -1 : 0;
+      if (sign === 0) break;
+      if (currentStreakLen === 0) { currentStreakSign = sign; currentStreakLen = 1; continue; }
+      if (sign === currentStreakSign) currentStreakLen += 1; else break;
+    }
+    // Longest winning / losing streaks in the full history
+    let longestWin = 0, longestLoss = 0, runW = 0, runL = 0;
+    for (const d of [...perDay].reverse()) {
+      if (d.pnl > 0) { runW += 1; runL = 0; longestWin = Math.max(longestWin, runW); }
+      else if (d.pnl < 0) { runL += 1; runW = 0; longestLoss = Math.max(longestLoss, runL); }
+      else { runW = 0; runL = 0; }
+    }
+    return { days, filled, buyVal, sellVal, totalPnl, winDays, lossDays, bestDay, worstDay,
+             winRate, perDay, avgDayPnl, avgWin, avgLoss, expectancy, profitFactor,
+             currentStreakLen, currentStreakSign, longestWin, longestLoss };
   }, [history]);
 
-  // Default-collapse the OLDER days with many orders. Keep today + recent
-  // small-trade days open. Users can click to flip either way.
+  // Default: ALL days collapsed. User expands the ones they want to see.
+  // (Keeps the viewport compact on a 28-day history with 600+ orders.)
   useEffect(() => {
     if (!history.length) return;
     setCollapsed((cur) => {
       const next = { ...cur };
-      history.forEach((d, idx) => {
-        if (next[d.date] !== undefined) return;    // respect existing user choice
-        const isToday = d.date === today;
-        const count = (d.orders || []).length;
-        // open: today, OR first 3 days of history, OR small days (<= 5 orders)
-        const open = isToday || idx < 3 || count <= 5;
-        next[d.date] = !open;
+      history.forEach((d) => {
+        if (next[d.date] === undefined) next[d.date] = true;   // start collapsed
       });
       return next;
     });
   }, [history]);     // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Bulk expand / collapse helpers for the toolbar.
+  const expandAll = () => setCollapsed((cur) => {
+    const next = { ...cur };
+    history.forEach((d) => { next[d.date] = false; });
+    return next;
+  });
+  const collapseAll = () => setCollapsed((cur) => {
+    const next = { ...cur };
+    history.forEach((d) => { next[d.date] = true; });
+    return next;
+  });
+  const expandRecent = (n) => setCollapsed((cur) => {
+    const next = { ...cur };
+    history.forEach((d, idx) => { next[d.date] = idx >= n; });
+    return next;
+  });
+  const expandedCount = history.filter((d) => !collapsed[d.date]).length;
 
   const chipClass = (active) => `px-2.5 py-1 rounded-md text-xs font-medium border transition-colors ${
     active
@@ -327,6 +372,56 @@ export default function TradeHistory() {
               <p className="text-[10px] text-gray-600">{analytics.worstDay?.date || ''}</p>
             </div>
           </div>
+          {/* Second row — advanced metrics */}
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 mt-3">
+            <div className="bg-surface-2 rounded-lg px-3 py-2">
+              <p className="text-[10.5px] text-gray-500 uppercase tracking-wide">Avg / Day</p>
+              <div className={`mono text-sm font-bold ${(analytics.avgDayPnl || 0) >= 0 ? 'text-green-400' : 'text-red-400'}`}>
+                {analytics.avgDayPnl == null ? '—' : `${analytics.avgDayPnl >= 0 ? '+' : ''}₹${analytics.avgDayPnl.toLocaleString('en-IN', { maximumFractionDigits: 0 })}`}
+              </div>
+              <p className="text-[10px] text-gray-600">mean daily P&L</p>
+            </div>
+            <div className="bg-surface-2 rounded-lg px-3 py-2">
+              <p className="text-[10.5px] text-gray-500 uppercase tracking-wide">Avg Win</p>
+              <div className="mono text-sm font-bold text-green-400">
+                {analytics.avgWin == null ? '—' : `+₹${analytics.avgWin.toLocaleString('en-IN', { maximumFractionDigits: 0 })}`}
+              </div>
+              <p className="text-[10px] text-gray-600">{analytics.winDays} winning day{analytics.winDays === 1 ? '' : 's'}</p>
+            </div>
+            <div className="bg-surface-2 rounded-lg px-3 py-2">
+              <p className="text-[10.5px] text-gray-500 uppercase tracking-wide">Avg Loss</p>
+              <div className="mono text-sm font-bold text-red-400">
+                {analytics.avgLoss == null ? '—' : `₹${analytics.avgLoss.toLocaleString('en-IN', { maximumFractionDigits: 0 })}`}
+              </div>
+              <p className="text-[10px] text-gray-600">{analytics.lossDays} losing day{analytics.lossDays === 1 ? '' : 's'}</p>
+            </div>
+            <div className="bg-surface-2 rounded-lg px-3 py-2">
+              <p className="text-[10.5px] text-gray-500 uppercase tracking-wide">Expectancy</p>
+              <div className={`mono text-sm font-bold ${(analytics.expectancy || 0) >= 0 ? 'text-green-400' : 'text-red-400'}`}>
+                {analytics.expectancy == null ? '—' : `${analytics.expectancy >= 0 ? '+' : ''}₹${analytics.expectancy.toLocaleString('en-IN', { maximumFractionDigits: 0 })}`}
+              </div>
+              <p className="text-[10px] text-gray-600">/ day, risk-weighted</p>
+            </div>
+            <div className="bg-surface-2 rounded-lg px-3 py-2">
+              <p className="text-[10.5px] text-gray-500 uppercase tracking-wide">Profit Factor</p>
+              <div className={`mono text-sm font-bold ${(analytics.profitFactor || 0) >= 1 ? 'text-green-400' : 'text-red-400'}`}>
+                {analytics.profitFactor == null ? '—' : analytics.profitFactor.toFixed(2)}
+              </div>
+              <p className="text-[10px] text-gray-600">gross wins ÷ gross losses</p>
+            </div>
+            <div className="bg-surface-2 rounded-lg px-3 py-2">
+              <p className="text-[10.5px] text-gray-500 uppercase tracking-wide">Streak</p>
+              <div className={`mono text-sm font-bold ${
+                analytics.currentStreakSign > 0 ? 'text-green-400'
+                  : analytics.currentStreakSign < 0 ? 'text-red-400' : 'text-gray-400'}`}>
+                {analytics.currentStreakLen === 0 ? '—'
+                  : `${analytics.currentStreakLen}${analytics.currentStreakSign > 0 ? 'W' : 'L'}`}
+              </div>
+              <p className="text-[10px] text-gray-600">
+                best {analytics.longestWin}W · worst {analytics.longestLoss}L
+              </p>
+            </div>
+          </div>
           {/* Compact per-day P&L strip — pure CSS, no chart library needed */}
           {analytics.perDay.length > 1 && (
             <div className="mt-3 pt-3 border-t border-surface-3">
@@ -344,6 +439,35 @@ export default function TradeHistory() {
               </div>
             </div>
           )}
+        </div>
+      )}
+
+      {/* Day expand / collapse toolbar */}
+      {!loading && history.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <span className="text-gray-500 uppercase tracking-wider font-semibold">Days</span>
+          <span className="text-gray-400">
+            {expandedCount} of {history.length} expanded
+          </span>
+          <div className="flex items-center gap-1 ml-1">
+            <button onClick={expandAll}
+              className="px-2 py-1 rounded-md border border-surface-3 text-gray-300 hover:text-white hover:border-brand-500/50 flex items-center gap-1">
+              <ChevronsDown className="w-3.5 h-3.5" />Expand all
+            </button>
+            <button onClick={collapseAll}
+              className="px-2 py-1 rounded-md border border-surface-3 text-gray-300 hover:text-white hover:border-brand-500/50 flex items-center gap-1">
+              <ChevronsRight className="w-3.5 h-3.5" />Collapse all
+            </button>
+          </div>
+          <div className="flex items-center gap-1 ml-1 border-l border-surface-3 pl-2">
+            <span className="text-gray-500">Expand recent</span>
+            {[5, 10, 15, 30].map((n) => (
+              <button key={n} onClick={() => expandRecent(n)}
+                className="px-1.5 py-1 rounded-md border border-surface-3 text-gray-400 hover:text-white hover:border-brand-500/50">
+                {n}
+              </button>
+            ))}
+          </div>
         </div>
       )}
 
@@ -406,22 +530,27 @@ export default function TradeHistory() {
           if (visible.length === 0) return null;
 
           const isCollapsed = !!collapsed[day.date];
+          // Collapsed day = a thin row (no card padding). Expanded = full card.
+          const dayClass = isCollapsed
+            ? `rounded-lg border border-surface-3 bg-surface-1 hover:border-brand-500/30 transition-colors ${isToday ? 'border-brand-500/40' : ''}`
+            : `card space-y-3 ${isToday ? 'border border-brand-500/30' : ''}`;
           return (
-            <div key={day.date} className={`card space-y-3 ${isToday ? 'border border-brand-500/30' : ''}`}>
+            <div key={day.date} className={dayClass}>
               {/* Date header — click anywhere on it to collapse/expand */}
               <button type="button" onClick={() => toggleDay(day.date)}
-                className="w-full flex items-center justify-between gap-3 text-left group">
+                className={`w-full flex items-center justify-between gap-3 text-left group
+                            ${isCollapsed ? 'px-3 py-2' : ''}`}>
                 <div className="flex items-center gap-2 flex-wrap">
-                  {isCollapsed ? <ChevronRight className="w-4 h-4 text-gray-500 group-hover:text-brand-400" />
+                  {isCollapsed ? <ChevronRight className="w-3.5 h-3.5 text-gray-500 group-hover:text-brand-400" />
                     : <ChevronDown className="w-4 h-4 text-gray-500 group-hover:text-brand-400" />}
-                  <Calendar className={`w-4 h-4 ${isToday ? 'text-brand-400' : 'text-gray-500'}`} />
-                  <h3 className="font-semibold text-white">
+                  <Calendar className={`w-3.5 h-3.5 ${isToday ? 'text-brand-400' : 'text-gray-500'}`} />
+                  <h3 className={`font-semibold text-white ${isCollapsed ? 'text-[13px]' : ''}`}>
                     {isToday ? 'Today' : day.date}
                     {isToday && <span className="ml-2 text-xs text-gray-500">({day.date})</span>}
                   </h3>
-                  <span className="text-xs text-gray-500 ml-1">
+                  <span className="text-[11px] text-gray-500 ml-1">
                     {orders.length} order{orders.length !== 1 ? 's' : ''}
-                    {completedOrders.length !== orders.length && ` (${completedOrders.length} filled)`}
+                    {completedOrders.length !== orders.length && ` · ${completedOrders.length} filled`}
                   </span>
                 </div>
                 {/* Compact day summary visible even when collapsed */}
