@@ -31,6 +31,9 @@ import { fmtNum, fmtInt, isNum, tone, Section, Stat, Empty, Tip } from './ui';
 
 const IDX = ['NIFTY', 'BANKNIFTY', 'SENSEX'];
 const IDX_COLORS = { NIFTY: '#3987e5', BANKNIFTY: '#d95926', SENSEX: '#9b59b6' };
+// Same ITM table the Auto Trade desk uses — kept in sync with the backend validator.
+const ITM_POINTS = { NIFTY: [0, 50, 100, 150, 200], BANKNIFTY: [0, 100, 200, 300], SENSEX: [0, 100, 200, 300] };
+const strikeLabel = (p) => (Number(p) ? `ITM ${p}` : 'ATM');
 const REVERSAL_MODES = [
   ['exit_only', 'Exit only — wait for a fresh signal'],
   ['exit_and_reverse', 'Exit and reverse — re-enter the other side only on a fresh, confirmed opposite signal'],
@@ -108,12 +111,20 @@ function NumField({ value, onChange, step = 1, min, max, disabled = false, width
   );
 }
 
+/** Distinct On/Off pill — green bordered + glowing dot when ON, red bordered + hollow
+ * dot when OFF. The two states must never look like the same resting button. */
 function Toggle({ on, onChange, disabled = false, labels = ['On', 'Off'] }) {
+  const base = 'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-semibold border-2 transition';
+  const cls = on
+    ? 'border-emerald-500 bg-emerald-500/20 text-emerald-200 shadow-[0_0_0_1px_rgba(16,185,129,0.25)]'
+    : 'border-red-500/70 bg-red-500/10 text-red-300';
   return (
     <button type="button" disabled={disabled} onClick={() => onChange(!on)}
-      className={`px-2.5 py-1 rounded-md text-[11.5px] font-semibold border transition ${on
-        ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
-        : 'border-surface-3 bg-surface-2 text-gray-400'}`}>
+      aria-pressed={!!on} title={on ? labels[0] : labels[1]}
+      className={`${base} ${cls} ${disabled ? 'opacity-50 cursor-not-allowed' : 'hover:brightness-110'}`}>
+      <span className={on
+        ? 'w-2 h-2 rounded-full bg-emerald-400 shadow-[0_0_6px_rgba(16,185,129,0.9)]'
+        : 'w-2 h-2 rounded-full border border-red-400 bg-transparent'} />
       {on ? labels[0] : labels[1]}
     </button>
   );
@@ -302,6 +313,7 @@ function SignalCard({ idx, cfg, score, signal, mode, onMode, busy }) {
           {icfg.enabled === false && <Badge>off</Badge>}
         </div>
         <div className="flex items-center gap-1.5">
+          <Badge cls="bg-surface-3 text-gray-200">{strikeLabel(icfg.itm_points)}</Badge>
           <Badge cls={live ? 'bg-red-500/20 text-red-300' : 'bg-surface-3 text-gray-200'}>{live ? '● LIVE' : 'PAPER'}</Badge>
           <Badge cls={STATE_CLS[state] || 'bg-surface-3 text-gray-300'}>{state}</Badge>
         </div>
@@ -1000,6 +1012,14 @@ function IndexSettingsCard({ idx, v, mode = 'paper', onMode, setIdx, setIdxNeste
       </Group>
 
       <Group title="Entry">
+        <Row label="Strike" hint="0 = ATM · deeper ITM → delta closer to 1 (index points track the premium one-for-one)">
+          <select className={`${SEL} !px-1 w-20`} value={v.itm_points ?? 0}
+            onChange={(e) => setIdx({ itm_points: Number(e.target.value) })}>
+            {(ITM_POINTS[idx] || [0]).map((p) => (
+              <option key={p} value={p}>{strikeLabel(p)}</option>
+            ))}
+          </select>
+        </Row>
         <Row label="LONG at score ≥">
           <NumField value={v.entry_score_long} min={1} max={100} step={1} width="w-12"
             onChange={(x) => setIdx({ entry_score_long: x })} />
@@ -1113,6 +1133,7 @@ function payloadOf(i) {
   // the Settings form can NEVER flip an index between paper and live by accident.
   return {
     enabled: !!i.enabled,
+    itm_points: Number(i.itm_points ?? 0),
     allow_long: !!i.allow_long,
     allow_short: !!i.allow_short,
     entry_score_long: Number(i.entry_score_long),

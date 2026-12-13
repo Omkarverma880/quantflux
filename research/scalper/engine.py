@@ -156,27 +156,42 @@ def _close_trade(db, t: ScalperTrade, exit_bar: dict, reason: str, icfg: dict,
 
 def _try_open(db, user_id: int, source: str, index: str, day: date,
               sig: SIG.EntrySignal, icfg: dict, snapshot: dict,
-              run_id: Optional[str] = None) -> Optional[ScalperTrade]:
+              run_id: Optional[str] = None,
+              entry_bar: Optional[dict] = None) -> Optional[ScalperTrade]:
     """Create a trade row. The DB's unique index prevents duplicates even under a race.
 
     ``mode`` is frozen on entry from the user's current paper/live intent. Live broker
     orders are not wired in this version — a trade opened under ``mode=live`` still
     executes as paper here; nothing is silently sent to the broker.
+
+    ``entry_bar`` is the bar at ``signal_minute + 1`` when the caller has it (always in
+    backtest; sometimes in live after the next tick). Entry fills at that bar's open
+    when available, so the entry spot is the price on the ENTRY minute — not the
+    earlier signal-close which was a subtle backtest inaccuracy before.
     """
     entry_minute = sig.signal_minute + 1
     mode = (icfg.get("mode") or "paper") if source == "paper" else "paper"
+    if entry_bar is not None:
+        entry_spot = float(entry_bar.get("spot_open") or entry_bar.get("spot") or sig.signal_spot)
+        entry_minute = int(entry_bar.get("minute") or entry_minute)
+    else:
+        entry_spot = float(sig.signal_spot)
     t = ScalperTrade(
         user_id=user_id, source=source, run_id=run_id,
         index_key=index, direction=sig.direction, state="OPEN",
         signal_date=day, signal_minute=sig.signal_minute,
         signal_score=sig.signal_score, signal_spot=sig.signal_spot,
-        entry_minute=entry_minute, entry_spot=sig.signal_spot,
+        entry_minute=entry_minute, entry_spot=entry_spot,
         entry_at=datetime.utcnow(),
-        config_snapshot={**snapshot, "mode": mode},
+        config_snapshot={**snapshot, "mode": mode,
+                         "itm_points": int(icfg.get("itm_points") or 0)},
         events=[{"at": datetime.utcnow().isoformat(), "what": "signal",
                  "minute": sig.signal_minute, "score": sig.signal_score,
                  "spot": sig.signal_spot, "direction": sig.direction,
-                 "confirm_from": sig.confirm_from, "mode": mode}],
+                 "confirm_from": sig.confirm_from, "mode": mode},
+                {"at": datetime.utcnow().isoformat(), "what": "entry",
+                 "minute": entry_minute, "spot": entry_spot,
+                 "source": source, "itm": int(icfg.get("itm_points") or 0)}],
     )
     db.add(t)
     try:
@@ -194,6 +209,7 @@ def _snapshot(icfg: dict) -> dict:
         "exit_score_long", "exit_score_short",
         "confirm_candles", "stop_loss", "target", "max_hold",
         "cost_points", "slippage_points", "squareoff", "reversal_mode",
+        "itm_points",
     )}
 
 
@@ -300,7 +316,12 @@ def process_minute(db, user_id: int, source: str, index: str, bars: list[dict],
                      run_id=run_id)
         return {"index": index, "action": "duplicate", "closed": [t.id for t in closed_now]}
 
-    t = _try_open(db, user_id, source, index, day, sig, icfg, _snapshot(icfg), run_id)
+    # Look up the bar AT entry_minute (= signal_minute + 1). In backtest and when the
+    # engine ticks one minute after the signal in live, this is present and used as the
+    # true entry fill; otherwise the entry falls back to the signal-minute close.
+    entry_bar = _bar_at(bars, sig.signal_minute + 1)
+    t = _try_open(db, user_id, source, index, day, sig, icfg, _snapshot(icfg),
+                  run_id, entry_bar=entry_bar)
     if t is None:
         _record_skip(db, user_id, source, index, sig.direction, day, sig.signal_minute,
                      sig.signal_score, "DUPLICATE",

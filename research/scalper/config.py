@@ -31,6 +31,10 @@ INDICES = ("NIFTY", "SENSEX", "BANKNIFTY")
 REVERSAL_MODES = ("exit_only", "exit_and_reverse")
 HOLD_UNITS = ("minutes", "hours", "days", "expiry")
 MODES = ("paper", "live")
+# How far in the money each index may be bought. 0 is ATM. Matches the AutoTrade table.
+ITM_POINTS = {"NIFTY": (0, 50, 100, 150, 200),
+              "SENSEX": (0, 100, 200, 300),
+              "BANKNIFTY": (0, 100, 200, 300)}
 
 # Minute bounds for the IST session (09:15 open, 15:30 close).
 SESSION_OPEN = 9 * 60 + 15
@@ -63,6 +67,12 @@ def _index_defaults(index: str) -> dict:
         # are not wired in this version, and signals continue to execute as paper when
         # live is set, so nothing is ever silently sent to the broker.
         "mode": "paper",
+        # Which strike is bought: 0 = ATM, N > 0 = ITM by N points (below the ATM for a
+        # call, above for a put — same convention as the Auto Trade desk). Default is a
+        # deep-ITM 200 pts: delta is near 1 there, so the option's price tracks the
+        # underlying one-for-one, which is why index points are a reasonable proxy for
+        # the option P&L in the backtest below.
+        "itm_points": 200 if index == "NIFTY" else 200,
         "allow_long": True,
         "allow_short": True,
         "entry_score_long": entry_long,
@@ -139,6 +149,12 @@ def _clean_index(key: str, v: dict, current: dict) -> dict:
         if m not in MODES:
             raise ValueError(f"{key} mode must be paper or live")
         entry["mode"] = m
+    if "itm_points" in v:
+        pts = int(_num(v["itm_points"], f"{key} ITM points"))
+        if pts not in ITM_POINTS[key]:
+            allowed = ", ".join("ATM" if x == 0 else f"ITM {x}" for x in ITM_POINTS[key])
+            raise ValueError(f"{key} strike must be one of {allowed}")
+        entry["itm_points"] = pts
     for b in ("allow_long", "allow_short"):
         if b in v:
             entry[b] = bool(v[b])

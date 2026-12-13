@@ -20,8 +20,12 @@ from datetime import date, datetime, timedelta
 from typing import Optional
 
 from core.models import OIBiasTick
+from research.market_store import store as MS
 from research.scalper import config as CFG
 from research.scalper import engine as E
+from core.logger import get_logger
+
+logger = get_logger("research.scalper.backtest")
 
 
 @dataclass
@@ -34,7 +38,41 @@ class BacktestConfig:
 
 
 def _bars_for_day(db, index: str, day: date) -> list[dict]:
-    return E._load_bars(db, index, day)
+    """Bars with the OI Lab score (from OIBiasTick) and the INDEX intra-minute OHLC
+    (from market_store "spot" when available) merged on minute.
+
+    The bias tape stores only one spot per minute (the close) which means SL/TGT can
+    only be tested close-vs-close. market_store carries the per-minute open/high/low/
+    close for the index — merging them in makes intra-minute SL and TGT realistic in
+    the backtest. The merge is always safe: if market_store has no data for a day,
+    the bars fall back to tape-only (same as the live engine).
+    """
+    bars = E._load_bars(db, index, day)
+    if not bars:
+        return bars
+    try:
+        d = MS.read("spot", index, day.isoformat(), day.isoformat(),
+                    ["timestamp", "open", "high", "low", "close"])
+    except Exception as exc:
+        logger.debug("spot OHLC unavailable for %s %s: %s", index, day, exc)
+        d = None
+    if d is None or d.empty:
+        return bars
+    import pandas as pd
+    d["ts"] = pd.to_datetime(d["timestamp"])
+    d["m"] = d["ts"].dt.hour * 60 + d["ts"].dt.minute
+    d = d.sort_values("m").drop_duplicates("m", keep="last")
+    by_m = {int(r["m"]): r for _, r in d.iterrows()}
+    for b in bars:
+        r = by_m.get(int(b["minute"]))
+        if r is None:
+            continue
+        b["spot_open"] = float(r["open"])
+        b["spot_high"] = float(r["high"])
+        b["spot_low"] = float(r["low"])
+        # the tape's "spot" is the minute close; keep it for consistency
+        b["spot"] = float(r["close"])
+    return bars
 
 
 def _walk_day(db, user_id: int, run_id: str, index: str, day: date,
