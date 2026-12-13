@@ -57,6 +57,11 @@ def _index_defaults() -> dict:
         "target": {"kind": "multiple", "value": 2.0},
         "stop": {"enabled": False, "kind": "percent", "value": 30.0},
         "expiry_kind": "weekly",
+        # Opt-in Scalper-style confirmation: when enabled, require N consecutive
+        # one-minute bias-tape candles that all meet the threshold BEFORE entry.
+        # Default is OFF (``enabled`` False, ``candles`` 1) — the desk behaves
+        # exactly as before. Flip it on per index for a slower, confirmed entry.
+        "confirm": {"enabled": False, "candles": 2},
     }
 
 
@@ -183,6 +188,13 @@ def clean(updates: dict | None, current: dict | None = None) -> dict:
                 if e not in EXPIRY_KINDS:
                     raise ValueError(f"{key} expiry must be weekly or monthly")
                 entry["expiry_kind"] = e
+            if "confirm" in v and isinstance(v["confirm"], dict):
+                c = dict(v["confirm"])
+                cand = int(_num(c.get("candles", 2), f"{key} confirmation candles"))
+                if not 1 <= cand <= 5:
+                    raise ValueError(f"{key} confirmation candles must be between 1 and 5")
+                entry["confirm"] = {"enabled": bool(c.get("enabled", False)),
+                                    "candles": cand}
             idx[key] = entry
         out["indices"] = idx
     for k in ("entry_from", "entry_until"):
@@ -206,7 +218,7 @@ def _merge(base: dict, upd: dict) -> dict:
             for ik, iv in v.items():
                 cur = out["indices"].setdefault(ik, _index_defaults())
                 for f, fv in (iv or {}).items():
-                    if f in ("target", "stop") and isinstance(fv, dict):
+                    if f in ("target", "stop", "confirm") and isinstance(fv, dict):
                         cur[f] = {**(cur.get(f) or {}), **fv}
                     else:
                         cur[f] = fv

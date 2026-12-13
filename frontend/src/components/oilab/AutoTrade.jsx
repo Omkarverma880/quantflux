@@ -182,6 +182,12 @@ const INFO = {
     use: 'Weekly = the nearest listed expiry. Monthly = the last expiry of the current month.',
     change: 'Next trade only. Anything still open is squared off on ITS expiry day at the square-off time.',
   },
+  confirm: {
+    what: 'Optional Scalper-style confirmation: require N consecutive one-minute bias-tape readings that all meet the threshold before an entry fires.',
+    why: 'A single stray reading at the threshold can fire the desk. Requiring two (or more) consecutive closes filters out brief spikes and waits for the score to persist.',
+    use: 'Off (default): the desk enters on the first qualifying minute, as before. On with N=2: it waits until the LAST 2 tape rows for today both meet the call/put threshold, then enters. Set N higher for a stricter filter.',
+    change: 'Applies to new entries only. Already-open positions are not affected. Nothing else in the desk changes — same thresholds, same exits, same one-call-and-one-put-per-day rule.',
+  },
   entry_from: {
     what: 'The earliest time a new trade may be opened.',
     why: 'Skips the noisy opening minutes when the score is still settling.',
@@ -300,6 +306,8 @@ function idxForm(i = {}) {
     target: { kind: i.target?.kind || 'multiple', value: i.target?.value ?? 2 },
     stop: { enabled: !!i.stop?.enabled, kind: i.stop?.kind || 'percent', value: i.stop?.value ?? 30 },
     expiry_kind: i.expiry_kind || 'weekly',
+    // Scalper-style confirmation — opt-in. Default OFF so the desk behaves as before.
+    confirm: { enabled: !!i.confirm?.enabled, candles: i.confirm?.candles ?? 2 },
   };
 }
 function idxPayload(i) {
@@ -312,6 +320,7 @@ function idxPayload(i) {
     target: { kind: i.target.kind, value: Number(i.target.value) },
     stop: { enabled: !!i.stop.enabled, kind: i.stop.kind, value: Number(i.stop.value) },
     expiry_kind: i.expiry_kind,
+    confirm: { enabled: !!i.confirm?.enabled, candles: Number(i.confirm?.candles || 2) },
   };
 }
 
@@ -392,6 +401,19 @@ function IndexTable({ f, setIdx, rows, head, dim = () => false }) {
       <select className={SEL} value={i.expiry_kind} onChange={(e) => setIdx(k, { expiry_kind: e.target.value })}>
         <option value="weekly">Weekly</option><option value="monthly">Monthly</option>
       </select>)),
+    confirm: row("confirm", "Confirmation", "Scalper-style: N consecutive candles", (k, i) => {
+      const on = !!i.confirm?.enabled;
+      return (
+        <div className="flex items-center gap-1.5">
+          <Toggle on={on} onChange={(v) => setIdx(k, { confirm: { ...i.confirm, enabled: v } })}
+            labels={['On', 'Off']} />
+          <NumberField value={i.confirm?.candles ?? 2} min={1} max={5} step={1} width="w-10"
+            disabled={!on}
+            onChange={(v) => setIdx(k, { confirm: { ...i.confirm, candles: v } })} />
+          <span className="text-[10.5px] text-gray-500">candle{Number(i.confirm?.candles) === 1 ? '' : 's'}</span>
+        </div>
+      );
+    }),
   };
   return (
     <div className="overflow-x-auto">
@@ -883,7 +905,7 @@ function Settings({ cfg, save, busy }) {
       )}>
       <IndexTable f={f.indices} setIdx={setIdx} head={head}
         dim={(k) => !f.indices[k].enabled}
-        rows={['enabled', 'lots', 'strike', 'call', 'put', 'target', 'stop', 'example', 'expiry']} />
+        rows={['enabled', 'lots', 'strike', 'call', 'put', 'target', 'stop', 'example', 'expiry', 'confirm']} />
 
       <div className="mt-4 pt-3 border-t border-surface-3">
         <div className="text-[10.5px] uppercase tracking-wider text-gray-500 mb-2">Common to all indices</div>
@@ -1076,7 +1098,7 @@ function BacktestView({ cfg }) {
         </div>
         <div className="text-[10.5px] text-gray-500 mb-1">Click an index name to include it. Each index is tested with its own column.</div>
         <IndexTable f={f.per} setIdx={setIdx} head={head} dim={(k) => !f.indices.includes(k)}
-          rows={['lots', 'strike', 'call', 'put', 'target', 'stop', 'example', 'expiry']} />
+          rows={['lots', 'strike', 'call', 'put', 'target', 'stop', 'example', 'expiry', 'confirm']} />
         {running && <div className="text-[12px] text-gray-400 mt-3 flex items-center gap-2"><Loader2 className="w-3.5 h-3.5 animate-spin" />{job.progress} · {job.elapsed_s ?? 0}s</div>}
         {err && <div className="text-[12px] text-red-400 mt-2">{err}</div>}
         <div className="text-[11px] text-gray-500 mt-2.5">

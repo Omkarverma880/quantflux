@@ -242,6 +242,32 @@ def latest_score(db, index: str, now: datetime, max_age_min: int) -> dict:
     return {**out, "ok": True}
 
 
+def confirmed(db, index: str, day, side: str, threshold: float, candles: int) -> dict:
+    """Scalper-style confirmation: do the last ``candles`` minute readings all meet
+    the directional threshold?  Returns {ok, scores:[...], why}.
+
+    ``side`` is 'CE' (requires each score >= threshold) or 'PE' (<=). Only the
+    most recent ``candles`` rows for today are considered. If fewer rows exist
+    the check fails and the engine waits. This never modifies anything.
+    """
+    from core.models import OIBiasTick
+    rows = (db.query(OIBiasTick)
+              .filter(OIBiasTick.index_key == index,
+                      OIBiasTick.trading_date == day,
+                      OIBiasTick.score.isnot(None))
+              .order_by(OIBiasTick.minute.desc()).limit(int(candles)).all())
+    if len(rows) < int(candles):
+        return {"ok": False, "scores": [float(r.score) for r in rows],
+                "why": f"waiting for {int(candles)} tape rows ({len(rows)} so far)"}
+    scores = [float(r.score) for r in rows]
+    if side == "CE":
+        ok = all(s >= threshold for s in scores)
+    else:
+        ok = all(s <= threshold for s in scores)
+    return {"ok": ok, "scores": scores,
+            "why": None if ok else f"only {sum(1 for s in scores if (s >= threshold if side == 'CE' else s <= threshold))}/{len(scores)} candles meet the threshold"}
+
+
 # ── the desk ────────────────────────────────────────────────────────────────
 class Engine:
     def check(self, db, user_id: int, broker) -> dict:
@@ -338,6 +364,21 @@ class Engine:
                 want.append("CE")
             if sc["score"] <= icfg["put_threshold"]:
                 want.append("PE")
+            # Opt-in Scalper-style confirmation: require the last N tape rows to all
+            # meet the directional threshold. When disabled or N == 1, the behaviour
+            # is identical to before (single-candle entry on the latest reading).
+            conf = icfg.get("confirm") or {}
+            if conf.get("enabled") and int(conf.get("candles", 1)) > 1:
+                n = int(conf["candles"])
+                filtered = []
+                for side in want:
+                    thr = icfg["call_threshold"] if side == "CE" else icfg["put_threshold"]
+                    c = confirmed(db, index, now.date(), side, thr, n)
+                    if c["ok"]:
+                        filtered.append(side)
+                    else:
+                        out[index][side] = f"confirm {n}c: {c['why']}"
+                want = filtered
             for side in want:
                 row = (db.query(OIAutoPosition)
                          .filter(OIAutoPosition.user_id == user_id,

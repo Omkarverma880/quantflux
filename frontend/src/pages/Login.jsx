@@ -451,64 +451,106 @@ function Field({ icon, label, children, right }) {
 }
 
 function SubmitButton({ loading, disabled, label }) {
-  // Continuous gloss sweep: a bright highlight slides left → right forever on the
-  // button's surface, giving it the "reflecting light" look. Brighter base
-  // gradient + a stronger inner highlight so it never reads dim.
+  // Punchy sign-in button. Three layers of lighting that ENHANCE the color
+  // instead of washing it out:
+  //   1) solid vivid gradient (electric blue → indigo → violet), NO white fade
+  //   2) pulsing neon outer glow via animated drop-shadow (box-shadow halo)
+  //   3) narrow bright streak that sweeps edge-to-edge, 10% wide, no blend-mode
+  //      (so the surface keeps its saturation; only a thin lit column moves)
   return (
     <button type="submit" disabled={loading || disabled}
-      className="qf-signin-btn relative w-full rounded-lg flex items-center justify-center gap-2 py-3 text-sm font-bold uppercase tracking-wider disabled:opacity-60 disabled:cursor-not-allowed overflow-hidden group">
-      <span className="relative z-10 flex items-center gap-2 text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.35)]">
+      className="qf-signin-btn relative w-full rounded-lg flex items-center justify-center gap-2 py-3 text-sm font-black uppercase tracking-[0.18em] disabled:opacity-55 disabled:cursor-not-allowed overflow-hidden group">
+      {/* top glass sheen — a very thin bright arc at the top, always on */}
+      <span aria-hidden="true" className="qf-sheen absolute inset-x-0 top-0 h-1/2 pointer-events-none" />
+      {/* narrow streak that sweeps left → right continuously */}
+      <span aria-hidden="true" className="qf-streak absolute inset-0 pointer-events-none" />
+      {/* label on top of everything */}
+      <span className="relative z-10 flex items-center gap-2 text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.55)]">
         {loading ? <Loader2 className="w-4 h-4 animate-spin" />
           : <>{label}<ArrowRight className="w-4 h-4 transition-transform group-hover:translate-x-0.5" /></>}
       </span>
-      {/* perpetual gloss — the reflecting light */}
-      <span aria-hidden="true" className="qf-gloss absolute inset-0 pointer-events-none" />
       <style>{`
         .qf-signin-btn {
-          background: linear-gradient(135deg, #3b82f6 0%, #2563eb 40%, #6d28d9 100%);
-          border: 1px solid rgba(255,255,255,0.22);
+          background: linear-gradient(135deg, #22d3ee 0%, #3b82f6 28%, #6d28d9 70%, #ec4899 100%);
+          background-size: 180% 180%;
+          background-position: 0% 50%;
+          border: 1px solid rgba(255,255,255,0.28);
           box-shadow:
-            0 10px 30px -8px rgba(59,130,246,0.55),
-            0 2px 6px rgba(109,40,217,0.35),
-            inset 0 1px 0 rgba(255,255,255,0.35),
-            inset 0 -1px 0 rgba(0,0,0,0.25);
-          transition: filter 180ms ease, transform 160ms ease, box-shadow 180ms ease;
+            0 0 0 1px rgba(99,102,241,0.25) inset,
+            inset 0 1px 0 rgba(255,255,255,0.45),
+            inset 0 -1px 0 rgba(0,0,0,0.3),
+            0 10px 28px -6px rgba(59,130,246,0.6),
+            0 4px 12px -2px rgba(109,40,217,0.5),
+            0 0 32px rgba(34,211,238,0.35);
+          animation: qf-signin-breath 3.2s ease-in-out infinite;
+          transition: transform 160ms ease, filter 180ms ease;
         }
         .qf-signin-btn:hover:not(:disabled) {
-          filter: brightness(1.08) saturate(1.1);
           transform: translateY(-1px);
-          box-shadow:
-            0 14px 36px -8px rgba(59,130,246,0.7),
-            0 2px 6px rgba(109,40,217,0.4),
-            inset 0 1px 0 rgba(255,255,255,0.4),
-            inset 0 -1px 0 rgba(0,0,0,0.25);
+          filter: brightness(1.08) saturate(1.12);
         }
-        .qf-signin-btn:active:not(:disabled) { transform: translateY(0); filter: brightness(0.96); }
-        .qf-signin-btn:disabled .qf-gloss { animation: none; opacity: 0; }
+        .qf-signin-btn:active:not(:disabled) { transform: translateY(0); }
+        .qf-signin-btn:disabled {
+          animation: none;
+          box-shadow: 0 2px 8px rgba(0,0,0,0.3), inset 0 1px 0 rgba(255,255,255,0.15);
+        }
+        .qf-signin-btn:disabled .qf-streak,
+        .qf-signin-btn:disabled .qf-sheen { display: none; }
 
-        .qf-gloss {
-          background: linear-gradient(110deg,
-            transparent 0%,
-            transparent 38%,
-            rgba(255,255,255,0.08) 45%,
-            rgba(255,255,255,0.55) 50%,
-            rgba(255,255,255,0.08) 55%,
-            transparent 62%,
-            transparent 100%);
+        /* breathing halo: the glow pulses in intensity without touching the gradient */
+        @keyframes qf-signin-breath {
+          0%, 100% {
+            box-shadow:
+              0 0 0 1px rgba(99,102,241,0.25) inset,
+              inset 0 1px 0 rgba(255,255,255,0.45),
+              inset 0 -1px 0 rgba(0,0,0,0.3),
+              0 10px 28px -6px rgba(59,130,246,0.6),
+              0 4px 12px -2px rgba(109,40,217,0.5),
+              0 0 32px rgba(34,211,238,0.35);
+            background-position: 0% 50%;
+          }
+          50% {
+            box-shadow:
+              0 0 0 1px rgba(236,72,153,0.3) inset,
+              inset 0 1px 0 rgba(255,255,255,0.5),
+              inset 0 -1px 0 rgba(0,0,0,0.3),
+              0 14px 38px -4px rgba(99,102,241,0.75),
+              0 6px 16px -2px rgba(236,72,153,0.5),
+              0 0 48px rgba(139,92,246,0.55);
+            background-position: 100% 50%;
+          }
+        }
+
+        /* thin top sheen — reads like glass */
+        .qf-sheen {
+          background: linear-gradient(180deg, rgba(255,255,255,0.35) 0%, rgba(255,255,255,0) 100%);
+          border-top-left-radius: inherit;
+          border-top-right-radius: inherit;
+          opacity: 0.6;
+        }
+
+        /* narrow light streak, no blend-mode, uses pure alpha so colors stay crisp */
+        .qf-streak {
+          background: linear-gradient(100deg,
+            rgba(255,255,255,0) 0%,
+            rgba(255,255,255,0) 44%,
+            rgba(255,255,255,0.75) 50%,
+            rgba(255,255,255,0) 56%,
+            rgba(255,255,255,0) 100%);
           background-size: 220% 100%;
-          background-position: -120% 0;
-          animation: qf-signin-sweep 2.6s ease-in-out infinite;
-          mix-blend-mode: screen;
+          background-position: -140% 0;
+          animation: qf-signin-streak 2.6s ease-in-out infinite;
+          filter: blur(0.5px);
         }
-        .qf-signin-btn:hover .qf-gloss { animation-duration: 1.4s; }
+        .qf-signin-btn:hover .qf-streak { animation-duration: 1.4s; }
 
-        @keyframes qf-signin-sweep {
-          0%   { background-position: -120% 0; }
-          60%  { background-position: 120% 0; }
-          100% { background-position: 120% 0; }
+        @keyframes qf-signin-streak {
+          0%   { background-position: -140% 0; opacity: 0.9; }
+          60%  { background-position: 140% 0;  opacity: 0.9; }
+          100% { background-position: 140% 0;  opacity: 0; }
         }
         @media (prefers-reduced-motion: reduce) {
-          .qf-gloss { animation: none; }
+          .qf-signin-btn, .qf-streak { animation: none; }
         }
       `}</style>
     </button>
