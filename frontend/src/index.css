@@ -65,6 +65,76 @@ html.theme-mocha {
   --chart-tooltip-text: #f5e6d3;
 }
 
+/* BHAGWA — saffron / deep orange (punchy, high-energy) */
+html.theme-bhagwa {
+  --surface-0: 24 11 3;       /* #180b03 */
+  --surface-1: 42 19 6;       /* #2a1306 */
+  --surface-2: 60 28 11;      /* #3c1c0b */
+  --surface-3: 92 46 19;      /* #5c2e13 — bronze borders */
+  --surface-4: 140 72 30;     /* #8c481e */
+  --scrollbar-thumb: #ff7a1a;
+  --chart-grid: #5c2e13;
+  --chart-axis: #ffb34a;
+  --chart-tooltip: #1a0a02;
+  --chart-tooltip-text: #ffe4bf;
+}
+
+/* GERUA — burnt ochre, reddish-brown earth */
+html.theme-gerua {
+  --surface-0: 22 8 5;        /* #160805 */
+  --surface-1: 42 16 11;      /* #2a100b */
+  --surface-2: 60 25 16;      /* #3c1910 */
+  --surface-3: 96 46 26;      /* #602e1a */
+  --surface-4: 150 76 40;     /* #964c28 */
+  --scrollbar-thumb: #c0492b;
+  --chart-grid: #602e1a;
+  --chart-axis: #e8a37a;
+  --chart-tooltip: #1a0806;
+  --chart-tooltip-text: #ffd8bf;
+}
+
+/* ROYAL GOLD — deep indigo/purple with regal gold */
+html.theme-royal {
+  --surface-0: 10 7 22;       /* #0a0716 */
+  --surface-1: 22 14 44;      /* #160e2c */
+  --surface-2: 32 20 62;      /* #20143e */
+  --surface-3: 72 42 108;     /* #482a6c */
+  --surface-4: 110 76 170;    /* #6e4caa */
+  --scrollbar-thumb: #d4af37;
+  --chart-grid: #3f2676;
+  --chart-axis: #f2c94c;
+  --chart-tooltip: #0f0a22;
+  --chart-tooltip-text: #ffe9a8;
+}
+
+/* CRIMSON — wine red + gold trim */
+html.theme-crimson {
+  --surface-0: 16 4 6;        /* #100406 */
+  --surface-1: 40 10 16;      /* #280a10 */
+  --surface-2: 58 16 22;      /* #3a1016 */
+  --surface-3: 96 24 36;      /* #601824 */
+  --surface-4: 158 42 58;     /* #9e2a3a */
+  --scrollbar-thumb: #d4af37;
+  --chart-grid: #601824;
+  --chart-axis: #f2c94c;
+  --chart-tooltip: #140406;
+  --chart-tooltip-text: #ffe4c7;
+}
+
+/* EMERALD — deep jade with gold */
+html.theme-emerald {
+  --surface-0: 3 15 11;       /* #030f0b */
+  --surface-1: 7 32 24;       /* #072018 */
+  --surface-2: 11 48 36;      /* #0b3024 */
+  --surface-3: 18 80 60;      /* #12503c */
+  --surface-4: 32 130 100;    /* #208264 */
+  --scrollbar-thumb: #d4af37;
+  --chart-grid: #12503c;
+  --chart-axis: #f2c94c;
+  --chart-tooltip: #04120d;
+  --chart-tooltip-text: #d1fbe5;
+}
+
 html.light {
   --surface-0: 243 244 246;   /* #f3f4f6 — warm gray bg */
   --surface-1: 255 255 255;   /* #ffffff — cards */
@@ -119,6 +189,40 @@ html.light .text-brand-300, html.light .text-brand-400 { color: #1d4ed8; }
 html.theme-solar .text-white, html.theme-solar .text-gray-100 { color: #2a1f0c; }
 html.theme-solar .mono { color: #2a1f0c; }
 html.theme-solar .input-field { background-color: #fffbf0; color: #2a1f0c; }
+
+/* ── FONT PUNCH — global text crispness so every theme reads sharp ──
+ * Font smoothing lifts the apparent weight; a touch more tracking on headings and
+ * mono numbers makes them feel punchier without changing any component. */
+body {
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+.mono { letter-spacing: -0.01em; font-variant-numeric: tabular-nums lining-nums; font-weight: 500; }
+.font-bold  { letter-spacing: -0.015em; }
+.font-semibold { letter-spacing: -0.01em; }
+
+/* Punchy dark themes — lift generic gray text so the warm palettes don't wash it out.
+   The brand coloured text classes are left alone; only the neutral grays are nudged. */
+html.theme-bhagwa .text-gray-100,
+html.theme-bhagwa .text-gray-200,
+html.theme-gerua  .text-gray-100,
+html.theme-gerua  .text-gray-200,
+html.theme-crimson .text-gray-100,
+html.theme-crimson .text-gray-200 { color: #fff3e0; font-weight: 500; }
+html.theme-royal .text-gray-100,
+html.theme-royal .text-gray-200,
+html.theme-emerald .text-gray-100,
+html.theme-emerald .text-gray-200 { color: #fff6d1; font-weight: 500; }
+/* Mono numbers in punchy themes — give them a touch more weight so they punch */
+html.theme-bhagwa .mono, html.theme-gerua .mono, html.theme-crimson .mono,
+html.theme-royal .mono, html.theme-emerald .mono { font-weight: 600; }
+/* Brand ink in Royal/Crimson/Emerald should feel gold-tipped */
+html.theme-royal .text-brand-300, html.theme-royal .text-brand-400,
+html.theme-crimson .text-brand-300, html.theme-crimson .text-brand-400,
+html.theme-emerald .text-brand-300, html.theme-emerald .text-brand-400 { color: #f2c94c; }
+html.theme-bhagwa .text-brand-300, html.theme-bhagwa .text-brand-400,
+html.theme-gerua .text-brand-300, html.theme-gerua .text-brand-400 { color: #ffb84d; }
 
 /* Light-mode card depth & shadows */
 html.light .card,

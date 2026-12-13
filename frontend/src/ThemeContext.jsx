@@ -18,10 +18,18 @@ import React, { createContext, useContext, useState, useEffect } from 'react';
  */
 
 export const THEMES = [
+  // classic dark palettes
   { id: 'dark',     label: 'Dark',      mode: 'dark',  hint: 'Classic deep slate' },
   { id: 'midnight', label: 'Midnight',  mode: 'dark',  hint: 'Deep indigo & purple' },
   { id: 'nord',     label: 'Nord',      mode: 'dark',  hint: 'Nordic cool blue' },
   { id: 'mocha',    label: 'Mocha',     mode: 'dark',  hint: 'Warm brown & sepia' },
+  // punchy — warm saffron / gerua / royal gold palettes
+  { id: 'bhagwa',   label: 'Bhagwa',    mode: 'dark',  hint: 'Saffron & deep orange' },
+  { id: 'gerua',    label: 'Gerua',     mode: 'dark',  hint: 'Burnt ochre & amber' },
+  { id: 'royal',    label: 'Royal Gold',mode: 'dark',  hint: 'Deep purple & gold' },
+  { id: 'crimson',  label: 'Crimson',   mode: 'dark',  hint: 'Wine red & gold trim' },
+  { id: 'emerald',  label: 'Emerald',   mode: 'dark',  hint: 'Jade green & gold' },
+  // light
   { id: 'light',    label: 'Light',     mode: 'light', hint: 'Clean white' },
   { id: 'solar',    label: 'Solar',     mode: 'light', hint: 'Warm cream & amber' },
 ];

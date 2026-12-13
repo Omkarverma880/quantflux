@@ -6,6 +6,7 @@ import { useAuth } from '../AuthContext';
 import { ErrorBoundary } from './ErrorBoundary';
 import { LogoIcon, LogoFull } from './QuantFluxLogo';
 import MadhavChatbot from './MadhavChatbot';
+import ThemePicker from './ThemeRibbon';
 import {
   LayoutDashboard,
   TrendingUp,
@@ -329,19 +330,9 @@ export default function Layout() {
               )}
             </div>
           )}
-          <button
-            onClick={toggleTheme}
-            className={`w-full flex items-center ${collapsed ? 'justify-center' : 'gap-2.5 px-3'} py-2 rounded-lg
-              text-gray-500 hover:text-white hover:bg-surface-3 transition-colors`}
-            title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
-          >
-            {theme === 'light' ? <Moon className="w-4 h-4" /> : <Sun className="w-4 h-4" />}
-            {!collapsed && (
-              <span className="text-xs font-medium">
-                {theme === 'light' ? 'Light Mode' : 'Dark Mode'}
-              </span>
-            )}
-          </button>
+          {/* Replaces the old Dark Mode button in place — opens a pro theme picker
+              popover with all palettes. Alt-click still flips dark/light fast. */}
+          <ThemePicker collapsed={collapsed} />
           <button
             onClick={appLogout}
             className={`w-full flex items-center ${collapsed ? 'justify-center' : 'gap-2.5 px-3'} py-2 rounded-lg

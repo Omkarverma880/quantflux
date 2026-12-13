@@ -60,7 +60,6 @@ import CalendarRatio from './pages/index/CalendarRatio';
 import EmaBreakout from './pages/index/EmaBreakout';
 import DataIngestion from './pages/DataIngestion';
 import EquityPMVwapHolding from './pages/equity/PMVwapHolding';
-import ThemeRibbon from './components/ThemeRibbon';
 
 export default function App() {
   const { isAuthenticated } = useAuth();
@@ -75,8 +74,6 @@ export default function App() {
 
   return (
     <ErrorBoundary>
-      {/* Fancy hanging-door theme picker — purely visual, lives above the app. */}
-      <ThemeRibbon />
       <Routes>
         <Route path="/" element={<Layout />}>
           <Route index element={<Dashboard />} />
