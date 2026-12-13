@@ -59,6 +59,7 @@ from app.routes.oi_lab_routes import router as oi_lab_router
 from app.routes.oi_bias_routes import router as oi_bias_router
 from app.routes.oi_autotrade_routes import router as oi_autotrade_router
 from app.routes.scalper_routes import router as scalper_router
+from app.routes.oi_xray2_routes import router as oi_xray2_router
 from app.routes.data_ingestion_routes import router as data_ingestion_router
 from app.routes.portfolio_routes import router as portfolio_router
 from app.routes.manual_trading_routes import router as manual_trading_router
@@ -630,6 +631,7 @@ app.include_router(oi_lab_router, prefix="/api/index-strategy/oi-lab", tags=["In
 app.include_router(oi_bias_router, prefix="/api/index-strategy/oi-lab/bias-tape", tags=["Index-OIBiasTape"])
 app.include_router(oi_autotrade_router, prefix="/api/index-strategy/oi-lab/autotrade", tags=["Index-OIAutoTrade"])
 app.include_router(scalper_router, prefix="/api/index-strategy/oi-lab/scalper", tags=["Index-OIScalper"])
+app.include_router(oi_xray2_router, prefix="/api/index-strategy/oi-lab/xray2", tags=["Index-OIXRay2"])
 app.include_router(flux_lab_router, prefix="/api/index-strategy/flux-lab", tags=["Index-FluxLab"])
 app.include_router(cas_game_router, prefix="/api/index-strategy/cas-game", tags=["Index-CASGame"])
 app.include_router(range_lab_router, prefix="/api/index-strategy/range-lab", tags=["Index-RangeLab"])

@@ -656,6 +656,13 @@ export const api = {
   scalperClear: (body) => request('/index-strategy/oi-lab/scalper/clear', { method: 'POST', body: JSON.stringify(body || {}) }),
   scalperBacktest: (body) => request('/index-strategy/oi-lab/scalper/backtest', { method: 'POST', body: JSON.stringify(body || {}) }),
   scalperBacktestJob: (id) => request(`/index-strategy/oi-lab/scalper/backtest/${id}`),
+  // ── OI X-Ray 2.0 add-ons: pattern scanner, approximated footprint, replay.
+  // Reads only from market_store + OIBiasTick, writes nothing. Fully isolated.
+  xray2Patterns: (p = {}) => request(`/index-strategy/oi-lab/xray2/patterns?${new URLSearchParams(p || {})}`),
+  xray2Footprint: (p = {}) => request(`/index-strategy/oi-lab/xray2/footprint?${new URLSearchParams(p || {})}`),
+  xray2Replay: (p = {}) => request(`/index-strategy/oi-lab/xray2/replay?${new URLSearchParams(p || {})}`),
+  xray2ReplaySessions: (p = {}) => request(`/index-strategy/oi-lab/xray2/replay/sessions?${new URLSearchParams(p || {})}`),
+
   scalperLedgerDownload: async (kind, p = {}) => {
     // kind: 'csv' | 'txt'. Fetched with the JWT so a downloadable Blob is returned.
     const res = await fetch(`${BASE}/index-strategy/oi-lab/scalper/ledger.${kind}?${new URLSearchParams(p || {})}`,

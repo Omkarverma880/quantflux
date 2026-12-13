@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ScanSearch, LineChart as LineIcon, Crosshair, Database, BookOpen, RefreshCw, Pause, Play, WifiOff, Wallet, ChevronDown, Activity, Bot, Zap } from 'lucide-react';
+import { ScanSearch, LineChart as LineIcon, Crosshair, Database, BookOpen, RefreshCw, Pause, Play, WifiOff, Wallet, ChevronDown, Activity, Bot, Zap, Sparkles } from 'lucide-react';
 import { api } from '../../api';
 import { fmtNum, fmtInt, fmtSignedPct, tone, isNum, Empty } from '../../components/oilab/ui';
 import { Verdict, KpiStrip, BattleMap, Zones, StrikeTable } from '../../components/oilab/XRay';
@@ -12,6 +12,7 @@ import AutoTrade from '../../components/oilab/AutoTrade';
 import SignalDesk from '../../components/oilab/SignalDesk';
 import PaperPanel from '../../components/oilab/PaperPanel';
 import Scalper from '../../components/oilab/Scalper';
+import XRay2 from '../../components/oilab/XRay2';
 import Guide from '../../components/oilab/Guide';
 
 /**
@@ -22,6 +23,7 @@ import Guide from '../../components/oilab/Guide';
 
 const TABS = [
   ['xray', 'OI X-Ray', ScanSearch],
+  ['xray2', 'OI X-Ray 2.0', Sparkles],
   ['flow', 'Flow & Timeline', LineIcon],
   ['entry', 'AI Entry Zones', Crosshair],
   ['paper', 'Paper Trades', Wallet],
@@ -32,7 +34,7 @@ const TABS = [
   ['guide', 'How to read', BookOpen],
 ];
 const REFRESH_MS = 20000;
-const LIVE_TABS = new Set(['xray', 'flow', 'entry']);
+const LIVE_TABS = new Set(['xray', 'xray2', 'flow', 'entry']);
 const TRADE_INDICES = new Set(['NIFTY', 'SENSEX']);
 
 function IndexStrip({ overview, active, onPick, indices }) {
@@ -198,6 +200,7 @@ export default function OILab() {
                 <StrikeTable snap={snap} onPick={setPicked} />
               </div>
             )}
+            {tab === 'xray2' && <XRay2 snap={snap} />}
             {tab === 'flow' && <Timeline snap={snap} />}
             {tab === 'entry' && (
               TRADE_INDICES.has(index) ? (
