@@ -665,6 +665,12 @@ export const api = {
   xray2BiasMomentum: (p = {}) => request(`/index-strategy/oi-lab/xray2/bias-momentum?${new URLSearchParams(p || {})}`),
   xray2IvPercentile: (p = {}) => request(`/index-strategy/oi-lab/xray2/iv-percentile?${new URLSearchParams(p || {})}`),
 
+  // Anchored VWAP (Yesterday 1PM) — index strategy with full backtest.
+  anchoredVwapMeta: () => request('/index-strategy/anchored-vwap/meta'),
+  anchoredVwapBacktest: (body) => request('/index-strategy/anchored-vwap/backtest', {
+    method: 'POST', body: JSON.stringify(body || {}),
+  }),
+
   scalperLedgerDownload: async (kind, p = {}) => {
     // kind: 'csv' | 'txt'. Fetched with the JWT so a downloadable Blob is returned.
     const res = await fetch(`${BASE}/index-strategy/oi-lab/scalper/ledger.${kind}?${new URLSearchParams(p || {})}`,

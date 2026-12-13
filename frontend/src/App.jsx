@@ -53,6 +53,7 @@ import IndexStraddle from './pages/index/IndexStraddle';
 import OptionsLab from './pages/index/OptionsLab';
 import OILab from './pages/index/OILab';
 import FluxLab from './pages/index/FluxLab';
+import AnchoredVwap from './pages/index/AnchoredVwap';
 import CasGame from './pages/index/CasGame';
 import RangeLab from './pages/index/RangeLab';
 import PriceActionSignals from './pages/index/PriceActionSignals';
@@ -110,6 +111,7 @@ export default function App() {
           <Route path="index-strategy/options-lab" element={<OptionsLab />} />
           <Route path="index-strategy/oi-lab" element={<OILab />} />
           <Route path="index-strategy/flux-lab" element={<FluxLab />} />
+          <Route path="index-strategy/anchored-vwap" element={<AnchoredVwap />} />
           <Route path="index-strategy/cas-game" element={<CasGame />} />
           <Route path="index-strategy/range-lab" element={<RangeLab />} />
           <Route path="index-strategy/price-action" element={<PriceActionSignals />} />

@@ -80,7 +80,7 @@ const NAV = [
       { to: '/index-strategy/straddle', label: '3. Index Straddle Engine' },
       { to: '/index-strategy/options-lab', label: '4. Options Lab (real premiums)' },
       { to: '/index-strategy/oi-lab', label: '5. OI Lab (option X-ray)' },
-      { to: '/index-strategy/flux-lab', label: '6. Flux Strategy Test Lab' },
+      { to: '/index-strategy/anchored-vwap', label: '6. Anchored VWAP (Yesterday 1PM)' },
       { to: '/index-strategy/cas-game', label: '7. CAS Game Play' },
       { to: '/index-strategy/range-lab', label: '8. 5 & 60 Range' },
       { to: '/index-strategy/price-action', label: '9. Price Action Signals' },
