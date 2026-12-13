@@ -679,6 +679,535 @@ function ScenarioCard({ kind, title, subtitle, levels, verdict }) {
   );
 }
 
+/* ═══════════════════════════════════════════════════════════════════════
+ *  TIER-1 INTRADAY PANELS — decision layer, not diagnosis
+ *  Expected Move · Max Pain Gravity · Bias Momentum · Smart Playbook ·
+ *  IV Percentile · Wall-Distance Radar · Pin Risk Radar (0-1 DTE only)
+ * ═══════════════════════════════════════════════════════════════════════ */
+
+/* ── Expected Move Band — session range from ATM straddle ────────── */
+function ExpectedMoveBand({ snap }) {
+  const spot = snap?.spot;
+  const straddle = snap?.straddle;
+  const dte = snap?.dte;
+  if (!isNum(spot) || !isNum(straddle) || straddle <= 0) {
+    return (
+      <div className="card !p-4 space-y-2">
+        <div className="flex items-center gap-2 text-[13px] font-semibold text-gray-100">
+          <Compass className="w-4 h-4 text-brand-300" />Expected Move
+        </div>
+        <Empty>Straddle not available in this snapshot.</Empty>
+      </div>
+    );
+  }
+  // One-sigma move to expiry ≈ ATM straddle. 2-sigma ≈ 2x straddle.
+  const sig1 = straddle;
+  const sig2 = straddle * 2;
+  const lo1 = spot - sig1, hi1 = spot + sig1;
+  const lo2 = spot - sig2, hi2 = spot + sig2;
+  const rangePct = (sig1 / spot) * 100;
+  return (
+    <div className="card !p-4 space-y-2.5">
+      <div className="flex items-center justify-between">
+        <div className="flex items-center gap-2 text-[13px] font-semibold text-gray-100">
+          <Compass className="w-4 h-4 text-brand-300" />Expected Move
+          <Tip text="Price corridor the ATM straddle is pricing in. ±1σ ≈ 68% probability of close inside the band; ±2σ ≈ 95%. Horizon: time to expiry." />
+        </div>
+        <span className="text-[10.5px] text-gray-500 font-semibold tracking-wider uppercase">
+          {isNum(dte) ? (dte === 0 ? 'expiry today' : `${dte}d to expiry`) : ''}
+        </span>
+      </div>
+      {/* dual band diagram */}
+      <div className="relative h-14 rounded-lg bg-surface-2/60 border border-surface-3 overflow-hidden">
+        {/* 2σ band (outer) */}
+        <div className="absolute inset-y-0 bg-brand-500/8" style={{ left: '0%', right: '0%' }} />
+        {/* 1σ band (inner) — centered quarter */}
+        <div className="absolute inset-y-0 bg-brand-500/18" style={{ left: '25%', right: '25%' }} />
+        {/* center tick (spot) */}
+        <div className="absolute inset-y-1 left-1/2 -translate-x-1/2 w-[2px] rounded bg-brand-300 shadow-[0_0_10px_rgba(96,165,250,0.6)]" />
+        <div className="absolute top-1 left-1/2 -translate-x-1/2 text-[9.5px] text-brand-300 font-bold tracking-wider uppercase">SPOT</div>
+        <div className="absolute bottom-1 left-1/2 -translate-x-1/2 mono text-[11px] font-bold text-white">{fmtNum(spot, 2)}</div>
+        {/* labels */}
+        <span className="absolute top-1 left-2 text-[9.5px] text-gray-500 font-semibold">−2σ</span>
+        <span className="absolute top-1 right-2 text-[9.5px] text-gray-500 font-semibold">+2σ</span>
+      </div>
+      <div className="grid grid-cols-2 gap-2 text-[11.5px]">
+        <div className="rounded border border-emerald-500/20 bg-emerald-500/5 px-2.5 py-1.5">
+          <div className="text-[9.5px] uppercase tracking-wider text-emerald-300 font-semibold">68% band · ±1σ</div>
+          <div className="mono text-gray-100 font-bold">{fmtNum(lo1, 2)} – {fmtNum(hi1, 2)}</div>
+          <div className="text-[10.5px] text-gray-400">± {fmtNum(sig1, 2)} pts · {fmtNum(rangePct, 2)}%</div>
+        </div>
+        <div className="rounded border border-amber-500/20 bg-amber-500/5 px-2.5 py-1.5">
+          <div className="text-[9.5px] uppercase tracking-wider text-amber-300 font-semibold">95% band · ±2σ</div>
+          <div className="mono text-gray-100 font-bold">{fmtNum(lo2, 2)} – {fmtNum(hi2, 2)}</div>
+          <div className="text-[10.5px] text-gray-400">± {fmtNum(sig2, 2)} pts · {fmtNum(rangePct * 2, 2)}%</div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ── Max Pain Gravity ────────────────────────────────────────────── */
+function MaxPainGravity({ snap }) {
+  const spot = snap?.spot;
+  const mp = snap?.analysis?.max_pain;
+  const straddle = snap?.straddle;
+  if (!isNum(spot) || !isNum(mp)) {
+    return (
+      <div className="card !p-4 space-y-2">
+        <div className="flex items-center gap-2 text-[13px] font-semibold text-gray-100">
+          <Target className="w-4 h-4 text-brand-300" />Max Pain Gravity
+        </div>
+        <Empty>Max pain not in snapshot.</Empty>
+      </div>
+    );
+  }
+  const diff = mp - spot;
+  const absDiff = Math.abs(diff);
+  const pullUp = diff > 0;
+  const sigmaOf = isNum(straddle) && straddle > 0 ? absDiff / straddle : null;
+  // position marker inside the meter: -1 (max down) ... 0 (spot) ... +1 (max up)
+  const halfWidth = isNum(straddle) ? straddle * 2 : Math.max(absDiff * 1.5, 200);
+  const pos = Math.max(-1, Math.min(1, diff / halfWidth));
+  const markerLeft = 50 + pos * 50;
+  const strength = (
+    absDiff < 20 ? 'MINIMAL' :
+    sigmaOf == null ? 'ACTIVE' :
+    sigmaOf < 0.25 ? 'LIGHT' :
+    sigmaOf < 0.75 ? 'MODERATE' : 'STRONG');
+  return (
+    <div className="card !p-4 space-y-2.5">
+      <div className="flex items-center justify-between">
+        <div className="flex items-center gap-2 text-[13px] font-semibold text-gray-100">
+          <Target className="w-4 h-4 text-brand-300" />Max Pain Gravity
+          <Tip text="Max pain is where option WRITERS make maximum profit at expiry; price tends to drift toward it, especially into expiry day. The tilt meter shows pull magnitude vs ATM straddle." />
+        </div>
+        <span className={`text-[10px] uppercase tracking-wider font-bold px-1.5 py-0.5 rounded
+          ${strength === 'STRONG' ? 'bg-amber-500/20 text-amber-300'
+            : strength === 'MODERATE' ? 'bg-sky-500/20 text-sky-300'
+            : 'bg-surface-3 text-gray-400'}`}>
+          {strength}
+        </span>
+      </div>
+      <div className="relative h-10 rounded-lg bg-gradient-to-r from-red-500/10 via-surface-2 to-emerald-500/10
+                      border border-surface-3 overflow-visible">
+        {/* center tick = max pain */}
+        <div className="absolute top-0 bottom-0 left-1/2 w-px bg-amber-400/70" />
+        <div className="absolute -top-4 left-1/2 -translate-x-1/2 text-[9.5px] uppercase tracking-wider text-amber-300 font-bold">Max Pain</div>
+        <div className="absolute -bottom-4 left-1/2 -translate-x-1/2 mono text-[11px] text-amber-300 font-bold">{fmtInt(mp)}</div>
+        {/* spot marker */}
+        <div className="absolute top-0 bottom-0 w-[3px] rounded bg-brand-300 shadow-[0_0_10px_rgba(96,165,250,0.6)] transition-all"
+             style={{ left: `calc(${markerLeft}% - 1.5px)` }} />
+        <div className="absolute -top-4 text-[9.5px] text-brand-300 font-bold uppercase tracking-wider"
+             style={{ left: `${markerLeft}%`, transform: 'translateX(-50%)' }}>Spot</div>
+        <div className="absolute -bottom-4 mono text-[11px] text-brand-300 font-bold"
+             style={{ left: `${markerLeft}%`, transform: 'translateX(-50%)' }}>{fmtNum(spot, 2)}</div>
+      </div>
+      <div className="pt-5 flex items-center justify-between gap-2 text-[11.5px]">
+        <span className="text-gray-400">
+          Pull: <span className={`font-bold mono ${pullUp ? 'text-emerald-300' : 'text-red-300'}`}>
+            {pullUp ? '↑' : '↓'} {fmtNum(absDiff, 2)} pts
+          </span>
+          {sigmaOf != null && <span className="text-gray-500 ml-1">({fmtNum(sigmaOf, 2)}σ of straddle)</span>}
+        </span>
+        <span className="text-[10.5px] text-gray-500">
+          {pullUp ? 'Writers defend higher close' : 'Writers defend lower close'}
+        </span>
+      </div>
+    </div>
+  );
+}
+
+/* ── Bias Momentum Panel ─────────────────────────────────────────── */
+function BiasMomentum({ indexKey }) {
+  const [data, setData] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const load = useCallback(async () => {
+    setBusy(true);
+    try {
+      const r = await api.xray2BiasMomentum({ index: indexKey });
+      if (r?.status === 'ok') setData(r);
+    } finally { setBusy(false); }
+  }, [indexKey]);
+  useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    const t = setInterval(load, 20000);
+    return () => clearInterval(t);
+  }, [load]);
+  const stateCls = {
+    'ACCELERATING BULLISH': 'bg-emerald-500/20 text-emerald-300',
+    'ACCELERATING BEARISH': 'bg-red-500/20 text-red-300',
+    'RECOVERING': 'bg-sky-500/20 text-sky-300',
+    'REVERSING DOWN': 'bg-amber-500/20 text-amber-300',
+    'PLATEAUING': 'bg-surface-3 text-gray-300',
+    'DRIFTING': 'bg-surface-3 text-gray-400',
+    'FLAT': 'bg-surface-3 text-gray-400',
+  };
+  if (!data?.available) {
+    return (
+      <div className="card !p-4 space-y-2">
+        <div className="flex items-center gap-2 text-[13px] font-semibold text-gray-100">
+          <Activity className="w-4 h-4 text-brand-300" />Bias Momentum
+        </div>
+        <Empty>{busy ? 'Loading…' : (data?.message || 'No bias tape data for today yet.')}</Empty>
+      </div>
+    );
+  }
+  const spark = data.sparkline || [];
+  return (
+    <div className="card !p-4 space-y-2.5">
+      <div className="flex items-center justify-between flex-wrap gap-2">
+        <div className="flex items-center gap-2 text-[13px] font-semibold text-gray-100">
+          <Activity className="w-4 h-4 text-brand-300" />Bias Momentum
+          <Tip text="Rate of change of the bias score. A static score of +40 that's accelerating is a very different signal from a +40 that's decaying — momentum catches the turn earlier." />
+        </div>
+        <span className={`text-[10px] uppercase tracking-wider font-bold px-1.5 py-0.5 rounded ${stateCls[data.state] || 'bg-surface-3 text-gray-400'}`}>
+          {data.state}
+        </span>
+      </div>
+      <div className="grid grid-cols-4 gap-1.5 text-[11.5px]">
+        {[
+          { lbl: 'Now', v: data.current, bold: true },
+          { lbl: '5m ago', v: data.score_5m_ago },
+          { lbl: '15m ago', v: data.score_15m_ago },
+          { lbl: '30m ago', v: data.score_30m_ago },
+        ].map((c) => (
+          <div key={c.lbl} className="rounded border border-surface-3 bg-surface-2/60 px-2 py-1.5">
+            <div className="text-[9.5px] uppercase tracking-wider text-gray-500">{c.lbl}</div>
+            <div className={`mono font-bold ${c.bold ? 'text-white text-[14px]' : 'text-gray-300'}`}>
+              {isNum(c.v) ? fmtNum(c.v, 1) : '—'}
+            </div>
+          </div>
+        ))}
+      </div>
+      <div className="flex items-center justify-between text-[11.5px]">
+        <span className="text-gray-400">
+          Δ / 5-min: <span className={`mono font-bold ${(data.velocity_5m || 0) > 0 ? 'text-emerald-300' : (data.velocity_5m || 0) < 0 ? 'text-red-300' : 'text-gray-300'}`}>
+            {isNum(data.velocity_5m) ? `${data.velocity_5m > 0 ? '+' : ''}${fmtNum(data.velocity_5m, 1)}` : '—'}
+          </span>
+        </span>
+        <span className="text-gray-400">
+          Δ / 15-min: <span className={`mono font-bold ${(data.velocity_15m || 0) > 0 ? 'text-emerald-300' : (data.velocity_15m || 0) < 0 ? 'text-red-300' : 'text-gray-300'}`}>
+            {isNum(data.velocity_15m) ? `${data.velocity_15m > 0 ? '+' : ''}${fmtNum(data.velocity_15m, 1)}` : '—'}
+          </span>
+        </span>
+      </div>
+      {spark.length > 1 && (
+        <div style={{ width: '100%', height: 48 }}>
+          <ResponsiveContainer>
+            <LineChart data={spark}>
+              <ReferenceLine y={0} stroke="#64748b" strokeDasharray="2 2" />
+              <Line type="monotone" dataKey="s" stroke="#60a5fa" strokeWidth={1.8} dot={false} isAnimationActive={false} />
+              <YAxis hide domain={[-100, 100]} />
+            </LineChart>
+          </ResponsiveContainer>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ── Smart Playbook — Trade This Verdict ─────────────────────────── */
+function SmartPlaybook({ snap }) {
+  const A = snap?.analysis || {};
+  const bias = A.bias || {};
+  const score = Number(bias.score || 0);
+  const Z = A.zones || {};
+  const spot = snap?.spot;
+  const straddle = snap?.straddle;
+  const topRes = Z.resistance?.[0];
+  const topSup = Z.support?.[0];
+  if (!isNum(spot) || !topRes || !topSup) {
+    return <div className="card !p-4 text-[12px] text-gray-500">Playbook ideas appear once zones are detected.</div>;
+  }
+  // Round helpers
+  const r50 = (x) => Math.round(x / 50) * 50;
+  const r100 = (x) => Math.round(x / 100) * 100;
+  const bull = score >= 10;
+  const bear = score <= -10;
+  // Directional idea — buy ATM option in the bias direction
+  const dir = bull ? 'LONG CE' : bear ? 'LONG PE' : 'NO DIRECTIONAL';
+  const dirColor = bull ? 'emerald' : bear ? 'red' : 'surface';
+  const atmStrike = r50(spot);
+  const trigger = bull ? spot + 30 : spot - 30;
+  const stop = bull ? Math.round(spot - 60) : Math.round(spot + 60);
+  const target = bull ? topRes.anchor : topSup.anchor;
+  const rr = isNum(target) && stop
+    ? Math.abs((target - spot) / (spot - stop)).toFixed(2)
+    : '—';
+
+  const walls = (topRes.anchor - topSup.anchor);
+  const rangeOk = isNum(straddle) && walls >= straddle * 1.3;
+
+  return (
+    <div className="card !p-4 space-y-3">
+      <div className="flex items-center gap-2 text-[13px] font-semibold text-gray-100">
+        <Sparkles className="w-4 h-4 text-brand-300" />Smart Playbook
+        <span className="text-[10.5px] text-gray-500">— trade this verdict</span>
+        <Tip text="Computed from the current verdict + walls + spot. For education only — size and risk are your own call." />
+      </div>
+
+      <div className="grid gap-3 md:grid-cols-2">
+        {/* Directional */}
+        <div className={`rounded-lg border p-3 space-y-2 ${
+          bull ? 'border-emerald-500/40 bg-emerald-500/5'
+          : bear ? 'border-red-500/40 bg-red-500/5'
+          : 'border-surface-3 bg-surface-2/40'}`}>
+          <div className="flex items-center justify-between">
+            <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10.5px] font-bold uppercase tracking-wider
+              ${bull ? 'bg-emerald-500/20 text-emerald-300'
+                : bear ? 'bg-red-500/20 text-red-300'
+                : 'bg-surface-3 text-gray-300'}`}>
+              {bull ? <ArrowUpRight className="w-3 h-3" /> : bear ? <ArrowDownRight className="w-3 h-3" /> : <Compass className="w-3 h-3" />}
+              Directional
+            </span>
+            {bull || bear ? (
+              <span className="text-[10.5px] text-gray-500">R:R ≈ <b className="text-white mono">{rr}</b></span>
+            ) : null}
+          </div>
+          {bull || bear ? (
+            <>
+              <div className="text-[14px] font-bold text-white">{dir} {fmtInt(atmStrike)}</div>
+              <ul className="space-y-1 text-[12px] text-gray-300">
+                <li className="flex justify-between gap-2">
+                  <span className="text-gray-400">Entry trigger</span>
+                  <span className="mono font-bold text-white">15-m close {bull ? 'above' : 'below'} {fmtInt(r50(trigger))}</span>
+                </li>
+                <li className="flex justify-between gap-2">
+                  <span className="text-gray-400">Stop (spot)</span>
+                  <span className="mono font-bold text-red-300">{fmtInt(r50(stop))}</span>
+                </li>
+                <li className="flex justify-between gap-2">
+                  <span className="text-gray-400">Target (wall)</span>
+                  <span className="mono font-bold text-emerald-300">{fmtInt(target)}</span>
+                </li>
+                <li className="flex justify-between gap-2 text-[11px] text-gray-500 pt-1 border-t border-white/5">
+                  <span>Why</span>
+                  <span className="text-right">{bull ? 'Put floor defended · call wall above = target' : 'Call ceiling defended · put floor below = target'}</span>
+                </li>
+              </ul>
+            </>
+          ) : (
+            <div className="text-[12px] text-gray-400">Bias is neutral — no directional edge. Consider the Range idea instead.</div>
+          )}
+        </div>
+
+        {/* Range */}
+        <div className={`rounded-lg border p-3 space-y-2 ${
+          rangeOk ? 'border-sky-500/40 bg-sky-500/5' : 'border-surface-3 bg-surface-2/40'}`}>
+          <div className="flex items-center justify-between">
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10.5px] font-bold uppercase tracking-wider bg-sky-500/20 text-sky-300">
+              <Activity className="w-3 h-3" />Range
+            </span>
+            <span className="text-[10.5px] text-gray-500">walls {fmtInt(walls)} pts apart</span>
+          </div>
+          {rangeOk ? (
+            <>
+              <div className="text-[14px] font-bold text-white">SHORT STRANGLE</div>
+              <ul className="space-y-1 text-[12px] text-gray-300">
+                <li className="flex justify-between gap-2">
+                  <span className="text-gray-400">Sell PE</span>
+                  <span className="mono font-bold text-emerald-300">{fmtInt(topSup.anchor)}</span>
+                </li>
+                <li className="flex justify-between gap-2">
+                  <span className="text-gray-400">Sell CE</span>
+                  <span className="mono font-bold text-red-300">{fmtInt(topRes.anchor)}</span>
+                </li>
+                <li className="flex justify-between gap-2">
+                  <span className="text-gray-400">Exit trigger</span>
+                  <span className="mono text-white">either wall breaks on 15-m close</span>
+                </li>
+                <li className="flex justify-between gap-2 text-[11px] text-gray-500 pt-1 border-t border-white/5">
+                  <span>Why</span>
+                  <span className="text-right">Walls {fmtInt(walls)} pts apart ≥ 1.3× straddle — meaningful cushion</span>
+                </li>
+              </ul>
+            </>
+          ) : (
+            <div className="text-[12px] text-gray-400">
+              Walls too tight ({fmtInt(walls)} pts) vs expected move ({isNum(straddle) ? fmtInt(straddle * 2) : '—'} ±2σ). Range trade not favoured — a breakout is likely.
+            </div>
+          )}
+        </div>
+      </div>
+      <div className="text-[10.5px] text-gray-500 italic border-t border-surface-3/60 pt-2">
+        Educational market analysis · not investment advice · size and stops are your responsibility.
+      </div>
+    </div>
+  );
+}
+
+/* ── IV Percentile Gauge ─────────────────────────────────────────── */
+function IVPercentile({ indexKey }) {
+  const [data, setData] = useState(null);
+  const load = useCallback(async () => {
+    try {
+      const r = await api.xray2IvPercentile({ index: indexKey, days: 30 });
+      if (r?.status === 'ok') setData(r);
+    } catch { /* ignore */ }
+  }, [indexKey]);
+  useEffect(() => { load(); }, [load]);
+  if (!data?.available) {
+    return (
+      <div className="card !p-4 space-y-2">
+        <div className="flex items-center gap-2 text-[13px] font-semibold text-gray-100">
+          <Fingerprint className="w-4 h-4 text-brand-300" />IV Percentile
+        </div>
+        <Empty>{data?.message || 'Need more IV history (10+ samples).'}</Empty>
+      </div>
+    );
+  }
+  const { current, min, max, mean, percentile, verdict, samples, days } = data;
+  const pos = max > min ? ((current - min) / (max - min)) * 100 : 50;
+  const verdictCls = verdict === 'EXPENSIVE' ? 'bg-amber-500/20 text-amber-300'
+    : verdict === 'CHEAP' ? 'bg-sky-500/20 text-sky-300'
+    : 'bg-surface-3 text-gray-300';
+  const advice = verdict === 'EXPENSIVE' ? 'Premium is rich — favour SELLING options (credit spreads, strangles)'
+    : verdict === 'CHEAP' ? 'Premium is lean — favour BUYING options (long calls/puts, debit spreads)'
+    : 'Premium is in the normal range — no strong edge to buyer vs seller';
+  return (
+    <div className="card !p-4 space-y-2.5">
+      <div className="flex items-center justify-between">
+        <div className="flex items-center gap-2 text-[13px] font-semibold text-gray-100">
+          <Fingerprint className="w-4 h-4 text-brand-300" />IV Percentile
+          <Tip text="Where today's ATM IV sits in its recorded range. High percentile = options rich = favour selling. Low = cheap = favour buying." />
+        </div>
+        <span className={`text-[10px] uppercase tracking-wider font-bold px-1.5 py-0.5 rounded ${verdictCls}`}>
+          {verdict}
+        </span>
+      </div>
+      <div className="flex items-baseline justify-between">
+        <div className="mono text-[22px] font-black text-white">{fmtNum(current, 2)}%</div>
+        <div className="text-[11px] text-gray-400">
+          Percentile <span className="mono font-bold text-white">{fmtNum(percentile, 1)}%</span>
+        </div>
+      </div>
+      {/* bar */}
+      <div className="relative h-5 rounded-full bg-gradient-to-r from-sky-500/20 via-surface-3 to-amber-500/20 border border-surface-3 overflow-hidden">
+        <div className="absolute top-0 bottom-0 w-[3px] bg-white shadow-[0_0_8px_rgba(255,255,255,0.7)] transition-all"
+             style={{ left: `calc(${Math.max(0, Math.min(100, pos))}% - 1.5px)` }} />
+      </div>
+      <div className="flex items-center justify-between text-[10.5px] text-gray-400 mono">
+        <span>min {fmtNum(min, 2)}%</span>
+        <span>mean {fmtNum(mean, 2)}%</span>
+        <span>max {fmtNum(max, 2)}%</span>
+      </div>
+      <div className="text-[11.5px] text-gray-300 border-t border-surface-3/60 pt-2">{advice}</div>
+      <div className="text-[10px] text-gray-500">{samples} samples over {days} days</div>
+    </div>
+  );
+}
+
+/* ── Wall-Distance Radar ─────────────────────────────────────────── */
+function WallDistanceRadar({ snap }) {
+  const spot = snap?.spot;
+  const straddle = snap?.straddle;
+  const Z = snap?.analysis?.zones || {};
+  const topRes = Z.resistance?.[0];
+  const topSup = Z.support?.[0];
+  if (!isNum(spot) || !topRes || !topSup) {
+    return (
+      <div className="card !p-4 space-y-2">
+        <div className="flex items-center gap-2 text-[13px] font-semibold text-gray-100">
+          <Shield className="w-4 h-4 text-brand-300" />Wall-Distance Radar
+        </div>
+        <Empty>Walls needed.</Empty>
+      </div>
+    );
+  }
+  const upDist = topRes.anchor - spot;
+  const dnDist = spot - topSup.anchor;
+  const upPct = (upDist / spot) * 100;
+  const dnPct = (dnDist / spot) * 100;
+  const upSig = isNum(straddle) && straddle > 0 ? upDist / straddle : null;
+  const dnSig = isNum(straddle) && straddle > 0 ? dnDist / straddle : null;
+  const tag = (sig) =>
+    sig == null ? { lbl: '—', cls: 'bg-surface-3 text-gray-400' } :
+    sig < 0.3 ? { lbl: 'NEAR', cls: 'bg-amber-500/20 text-amber-300' } :
+    sig < 0.75 ? { lbl: 'IN RANGE', cls: 'bg-sky-500/20 text-sky-300' } :
+    { lbl: 'FAR', cls: 'bg-emerald-500/20 text-emerald-300' };
+  const upT = tag(upSig); const dnT = tag(dnSig);
+  return (
+    <div className="card !p-4 space-y-2.5">
+      <div className="flex items-center gap-2 text-[13px] font-semibold text-gray-100">
+        <Shield className="w-4 h-4 text-brand-300" />Wall-Distance Radar
+        <Tip text="How close spot is to each wall — in pts, % of spot and σ of straddle. 'NEAR' (<0.3σ) means one normal candle can test it; 'FAR' (>0.75σ) means ample cushion." />
+      </div>
+      <div className="grid grid-cols-2 gap-2">
+        <div className="rounded-lg border border-red-500/30 bg-red-500/5 px-3 py-2 space-y-1">
+          <div className="flex items-center justify-between">
+            <span className="text-[10px] uppercase tracking-wider text-red-300 font-semibold">Call Wall</span>
+            <span className={`text-[10px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded ${upT.cls}`}>{upT.lbl}</span>
+          </div>
+          <div className="mono text-[16px] font-black text-white">{fmtInt(topRes.anchor)}</div>
+          <div className="text-[11px] text-gray-400 mono">
+            +{fmtNum(upDist, 2)} pts · +{fmtNum(upPct, 2)}%
+            {upSig != null && <span className="text-gray-500"> · {fmtNum(upSig, 2)}σ</span>}
+          </div>
+        </div>
+        <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/5 px-3 py-2 space-y-1">
+          <div className="flex items-center justify-between">
+            <span className="text-[10px] uppercase tracking-wider text-emerald-300 font-semibold">Put Floor</span>
+            <span className={`text-[10px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded ${dnT.cls}`}>{dnT.lbl}</span>
+          </div>
+          <div className="mono text-[16px] font-black text-white">{fmtInt(topSup.anchor)}</div>
+          <div className="text-[11px] text-gray-400 mono">
+            −{fmtNum(dnDist, 2)} pts · −{fmtNum(dnPct, 2)}%
+            {dnSig != null && <span className="text-gray-500"> · {fmtNum(dnSig, 2)}σ</span>}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ── Pin Risk Radar (0-1 DTE only) ───────────────────────────────── */
+function PinRiskRadar({ snap }) {
+  const dte = snap?.dte;
+  if (!isNum(dte) || dte > 1) return null;      // only on expiry / 1 DTE
+  const spot = snap?.spot;
+  const mp = snap?.analysis?.max_pain;
+  const magnet = snap?.analysis?.gamma?.magnet;
+  const anchor = isNum(magnet) ? magnet : mp;
+  if (!isNum(spot) || !isNum(anchor)) return null;
+  const dist = Math.abs(anchor - spot);
+  // pin probability model (simple): closer = higher, 0 pts ≈ 85%, 50 pts ≈ 55%, 150+ ≈ 20%
+  const pin = Math.max(10, Math.min(90, Math.round(85 - (dist / 2))));
+  const label = dte === 0 ? 'EXPIRY TODAY' : `${dte}D TO EXPIRY`;
+  return (
+    <div className="card !p-4 space-y-2.5 border-amber-500/30">
+      <div className="flex items-center justify-between">
+        <div className="flex items-center gap-2 text-[13px] font-semibold text-gray-100">
+          <CircleDot className="w-4 h-4 text-amber-300" />Pin Risk Radar
+          <Tip text="Near expiry, price tends to 'pin' near the max-pain / gamma-magnet strike. High pin odds → long options decay fast, short options collect theta." />
+        </div>
+        <span className="text-[10px] uppercase tracking-wider font-bold px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300">
+          {label}
+        </span>
+      </div>
+      <div className="grid grid-cols-3 gap-2 text-[11.5px]">
+        <div className="rounded border border-surface-3 bg-surface-2/60 px-2.5 py-1.5">
+          <div className="text-[9.5px] uppercase tracking-wider text-gray-500">Magnet</div>
+          <div className="mono text-[14px] font-bold text-amber-300">{fmtInt(anchor)}</div>
+        </div>
+        <div className="rounded border border-surface-3 bg-surface-2/60 px-2.5 py-1.5">
+          <div className="text-[9.5px] uppercase tracking-wider text-gray-500">Distance</div>
+          <div className="mono text-[14px] font-bold text-white">{fmtNum(dist, 2)} pts</div>
+        </div>
+        <div className="rounded border border-surface-3 bg-surface-2/60 px-2.5 py-1.5">
+          <div className="text-[9.5px] uppercase tracking-wider text-gray-500">Pin odds</div>
+          <div className={`mono text-[14px] font-bold ${pin >= 60 ? 'text-amber-300' : pin >= 40 ? 'text-sky-300' : 'text-gray-300'}`}>{pin}%</div>
+        </div>
+      </div>
+      <div className="text-[11px] text-gray-400 border-t border-surface-3/60 pt-2">
+        {pin >= 60 ? 'Strong pin: long options decay fast, favour theta collection near the magnet.'
+          : pin >= 40 ? 'Moderate pin — watch for intraday drift toward the magnet.'
+          : 'Weak pin — enough distance for a directional move before close.'}
+      </div>
+    </div>
+  );
+}
+
 /* ── Pattern Scanner (unchanged — talks to its own endpoint) ──────── */
 
 function PatternScanner({ indexKey }) {
@@ -1077,6 +1606,13 @@ export default function XRay2({ snap }) {
 
       <QuantfluxVerdict snap={snap} />
 
+      {/* Tier-1 decision strip: Expected Move + Max Pain Pull + Bias Momentum */}
+      <div className="grid gap-3 lg:grid-cols-3">
+        <ExpectedMoveBand snap={snap} />
+        <MaxPainGravity snap={snap} />
+        <BiasMomentum indexKey={indexKey} />
+      </div>
+
       <div className="grid gap-3 xl:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)_minmax(0,1fr)]">
         <LiveZones snap={snap} onStrike={setStrike} />
         <OIDistribution snap={snap} onStrike={setStrike} />
@@ -1084,6 +1620,15 @@ export default function XRay2({ snap }) {
       </div>
 
       <ConditionalScenarios snap={snap} />
+
+      <SmartPlaybook snap={snap} />
+
+      {/* Tier-2 context strip: IV Percentile + Wall Distance + Pin Risk (expiry only) */}
+      <div className="grid gap-3 lg:grid-cols-3">
+        <IVPercentile indexKey={indexKey} />
+        <WallDistanceRadar snap={snap} />
+        <PinRiskRadar snap={snap} />
+      </div>
 
       {plus === 'patterns' && <PatternScanner indexKey={indexKey} />}
       {plus === 'footprint' && <Footprint indexKey={indexKey} />}

@@ -662,6 +662,8 @@ export const api = {
   xray2Footprint: (p = {}) => request(`/index-strategy/oi-lab/xray2/footprint?${new URLSearchParams(p || {})}`),
   xray2Replay: (p = {}) => request(`/index-strategy/oi-lab/xray2/replay?${new URLSearchParams(p || {})}`),
   xray2ReplaySessions: (p = {}) => request(`/index-strategy/oi-lab/xray2/replay/sessions?${new URLSearchParams(p || {})}`),
+  xray2BiasMomentum: (p = {}) => request(`/index-strategy/oi-lab/xray2/bias-momentum?${new URLSearchParams(p || {})}`),
+  xray2IvPercentile: (p = {}) => request(`/index-strategy/oi-lab/xray2/iv-percentile?${new URLSearchParams(p || {})}`),
 
   scalperLedgerDownload: async (kind, p = {}) => {
     // kind: 'csv' | 'txt'. Fetched with the JWT so a downloadable Blob is returned.
