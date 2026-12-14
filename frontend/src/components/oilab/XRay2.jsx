@@ -1401,6 +1401,14 @@ function Footprint({ indexKey }) {
         <div className="flex items-center gap-2 text-[13px] font-semibold text-gray-100">
           <Fingerprint className="w-4 h-4 text-brand-300" />Footprint
           <span className="px-1.5 py-0.5 rounded text-[9.5px] font-semibold uppercase tracking-wider bg-amber-500/15 text-amber-300">approx</span>
+          {data?.source === 'live' && (
+            <span className="px-1.5 py-0.5 rounded text-[9.5px] font-semibold uppercase tracking-wider bg-emerald-500/15 text-emerald-300 flex items-center gap-1">
+              <span className="w-1 h-1 rounded-full bg-emerald-400 animate-pulse" />LIVE
+            </span>
+          )}
+          {data?.source === 'store' && (
+            <span className="px-1.5 py-0.5 rounded text-[9.5px] font-semibold uppercase tracking-wider bg-surface-3 text-gray-400">STORE</span>
+          )}
         </div>
         <div className="flex items-center gap-2">
           <input type="date" className="input-field !py-1 !px-2 text-[12px]" value={day} onChange={(e) => setDay(e.target.value)} />

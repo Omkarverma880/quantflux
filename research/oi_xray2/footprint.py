@@ -21,23 +21,83 @@ mistakes it for true footprint.
 """
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime, time, timedelta
 from typing import Optional
 
 import pandas as pd
 
+from core.logger import get_logger
 from research.market_store import store as MS
 
+logger = get_logger("research.oi_xray2.footprint")
 
-def day(index: str, trading_date: date, interval_min: int = 1) -> dict:
-    """One day's approximated footprint for the index."""
+# Zerodha spot-feed symbols for the indices we support. Used ONLY for the live
+# fallback when market_store has nothing stored for the requested date yet
+# (typically: today during live market — the parquet store gets ingested EOD).
+_SPOT_SYMBOL = {
+    "NIFTY":     "NSE:NIFTY 50",
+    "BANKNIFTY": "NSE:NIFTY BANK",
+    "SENSEX":    "BSE:SENSEX",
+    "FINNIFTY":  "NSE:NIFTY FIN SERVICE",
+    "MIDCPNIFTY": "NSE:NIFTY MID SELECT",
+    "BANKEX":    "BSE:BANKEX",
+}
+
+
+def _live_intraday(index: str, trading_date: date, broker) -> pd.DataFrame:
+    """Try to pull today's minute-level candles from the broker as a fallback
+    when the batch market_store has nothing for this date. Returns an empty
+    DataFrame on any failure so the caller falls through gracefully.
+    """
+    if broker is None:
+        return pd.DataFrame()
+    sym = _SPOT_SYMBOL.get(index.upper())
+    if sym is None:
+        return pd.DataFrame()
+    try:
+        # resolve the instrument token on the fly — kite.ltp returns it alongside LTP
+        q = broker.get_quote([sym]) or {}
+        tok = (q.get(sym) or {}).get("instrument_token")
+        if not tok:
+            return pd.DataFrame()
+        frm = datetime.combine(trading_date, time(9, 15))
+        to = datetime.combine(trading_date, time(15, 30))
+        rows = broker.get_historical_data(int(tok), frm, to, "minute") or []
+        if not rows:
+            return pd.DataFrame()
+        df = pd.DataFrame(rows)
+        # Kite returns 'date' with tz; align to the market_store shape
+        df["timestamp"] = pd.to_datetime(df["date"]).dt.tz_localize(None)
+        if "volume" not in df.columns:
+            df["volume"] = 0
+        return df[["timestamp", "open", "high", "low", "close", "volume"]]
+    except Exception as exc:
+        logger.debug("footprint live-fallback failed for %s %s: %s", index, trading_date, exc)
+        return pd.DataFrame()
+
+
+def day(index: str, trading_date: date, interval_min: int = 1, broker=None) -> dict:
+    """One day's approximated footprint for the index.
+
+    Reads from market_store (parquet, EOD ingest). If nothing is stored for the
+    requested date — commonly the case for TODAY during live market — falls back
+    to pulling the broker's live 1-minute candles so the Footprint panel still
+    works intraday.
+    """
     index = index.upper()
     df = MS.read("spot", index, trading_date.isoformat(), trading_date.isoformat(),
                  ["timestamp", "open", "high", "low", "close", "volume"])
+    source = "store"
     if df.empty:
-        return {"index": index, "available": False,
-                "message": f"no spot OHLCV stored for {index} on {trading_date}",
-                "trading_date": trading_date.isoformat(), "bars": []}
+        # Live fallback for today's data (or any date the store doesn't have)
+        df = _live_intraday(index, trading_date, broker)
+        source = "live"
+        if df.empty:
+            return {"index": index, "available": False,
+                    "message": (f"no spot OHLCV for {index} on {trading_date}. "
+                                f"The batch store ingests at EOD; live fallback needs "
+                                f"an active Zerodha session on this account."),
+                    "trading_date": trading_date.isoformat(), "bars": []}
     df["ts"] = pd.to_datetime(df["timestamp"])
     df = df.sort_values("ts").reset_index(drop=True)
     if interval_min > 1:
@@ -93,10 +153,12 @@ def day(index: str, trading_date: date, interval_min: int = 1) -> dict:
     if pos_delta + (-neg_delta) > 0:
         imbalance = round(100.0 * pos_delta / (pos_delta + (-neg_delta)), 1)
     return {
-        "index": index, "available": True,
+        "index": index, "available": True, "source": source,
         "trading_date": trading_date.isoformat(), "interval_min": int(interval_min),
         "bars": bars, "totals": totals, "buy_imbalance_pct": imbalance,
         "note": ("Approximated from OHLCV — buy / sell volume is split by the close's "
                  "position inside each bar's range. This is a proxy, not true "
-                 "order-flow footprint, because tick-level trades are not stored."),
+                 "order-flow footprint, because tick-level trades are not stored."
+                 + (" · Live intraday candles from your broker (not the batch store)."
+                    if source == "live" else "")),
     }

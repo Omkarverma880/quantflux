@@ -77,11 +77,22 @@ def patterns(index: str = "NIFTY", days: int = 20, interval: int = 15,
 @router.get("/footprint")
 @safe("footprint")
 def footprint(index: str = "NIFTY", date: str | None = None, interval: int = 1,
-              user_id: int = Depends(login_required)):
+              user_id: int = Depends(login_required),
+              db: Session = Depends(get_db)):
     from datetime import date as _d
     day = _d.fromisoformat(date) if date else _d.today()
     interval = max(1, min(int(interval), 60))
-    return {"status": "ok", **FP.day(index, day, interval_min=interval)}
+    # Try to attach a broker so the live fallback can fetch today's candles when
+    # the batch store is empty. Fails quietly if not authed — store path still runs.
+    broker = None
+    try:
+        from core.auth import UserZerodhaAuth
+        from core.broker import get_user_broker
+        if UserZerodhaAuth.is_authenticated(db, user_id):
+            broker = get_user_broker(db, user_id)
+    except Exception:
+        broker = None
+    return {"status": "ok", **FP.day(index, day, interval_min=interval, broker=broker)}
 
 
 @router.get("/replay")
