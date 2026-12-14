@@ -111,12 +111,14 @@ export default function Login() {
   const isLogin = mode === 'login';
 
   return (
-    <div className="login-force-dark h-screen w-full relative overflow-hidden flex items-center justify-center"
+    // On desktop (lg+): locked 2-column terminal, no page scroll.
+    // On mobile: regular page scroll — the shell is a card that grows to fit.
+    <div className="login-force-dark min-h-[100dvh] lg:h-screen w-full relative lg:overflow-hidden flex items-start lg:items-center justify-center py-4 lg:py-0"
          style={{ background: 'radial-gradient(1400px 900px at 10% 10%, #0b1230 0%, #050816 55%, #02040c 100%)' }}>
       <AmbientBackdrop />
 
-      {/* ── UNIFIED TERMINAL SHELL — locked to viewport, no page scroll ── */}
-      <div className="relative z-10 w-full max-w-[1480px] h-full max-h-[94vh] mx-4 lg:mx-8
+      {/* ── UNIFIED TERMINAL SHELL ── */}
+      <div className="relative z-10 w-full max-w-[1480px] lg:h-full lg:max-h-[94vh] mx-2 sm:mx-4 lg:mx-8
                       rounded-2xl border border-white/10
                       bg-gradient-to-br from-[#0b0f24]/90 via-[#070a1a]/90 to-[#040611]/95
                       shadow-[0_30px_120px_-30px_rgba(0,0,0,0.9)] backdrop-blur-xl
@@ -124,11 +126,11 @@ export default function Login() {
 
         <TickerRibbon />
 
-        {/* main split body — flex: fills whatever height the shell has */}
-        <div className="grid lg:grid-cols-[minmax(0,1.55fr)_minmax(0,500px)] flex-1 min-h-0">
+        {/* main split body — vertical on mobile, 2-col on lg+ */}
+        <div className="grid lg:grid-cols-[minmax(0,1.55fr)_minmax(0,500px)] lg:flex-1 lg:min-h-0">
 
-          {/* LEFT pane */}
-          <section className="relative lg:border-r lg:border-white/10 p-4 lg:p-6 flex flex-col gap-4 min-h-0">
+          {/* LEFT pane — decorative. Hidden on mobile so the form gets full focus. */}
+          <section className="hidden lg:flex relative lg:border-r lg:border-white/10 p-4 lg:p-6 flex-col gap-4 min-h-0">
             <BrandBlock />
             <div className="flex-1 min-h-0">
               <CandleSimulator />
@@ -136,8 +138,9 @@ export default function Login() {
             <KeyStatsStrip />
           </section>
 
-          {/* RIGHT pane — form scrolls *inside* itself if the viewport is tiny */}
-          <section className="relative p-4 lg:p-6 flex flex-col justify-center overflow-y-auto min-h-0">
+          {/* RIGHT pane — the sign-in form. Also carries a compact brand on mobile. */}
+          <section className="relative p-4 sm:p-5 lg:p-6 flex flex-col justify-center lg:overflow-y-auto min-h-0">
+            <MobileBrand />
             <SignInPane
               mode={mode} setMode={setMode}
               isLogin={isLogin}
@@ -157,6 +160,28 @@ export default function Login() {
 
         {/* ── Row 3 — bull / bear sentiment strip ────────────────────── */}
         <SentimentStrip />
+      </div>
+    </div>
+  );
+}
+
+/**
+ * MobileBrand — compact brand + tagline shown only on < lg (where the
+ * left pane with the big BrandBlock and candle simulator is hidden).
+ */
+function MobileBrand() {
+  return (
+    <div className="lg:hidden flex items-center gap-2.5 mb-4 pb-3 border-b border-white/5">
+      <LogoIcon size={36} className="drop-shadow-[0_0_14px_rgba(59,130,246,0.45)] shrink-0" />
+      <div className="leading-tight min-w-0">
+        <div className="text-2xl font-black tracking-tight"
+             style={{ background: 'linear-gradient(90deg,#60a5fa 0%,#22d3ee 55%,#a78bfa 100%)',
+                      WebkitBackgroundClip: 'text', backgroundClip: 'text', color: 'transparent' }}>
+          QuantFlux
+        </div>
+        <div className="text-[9.5px] uppercase tracking-[0.2em] text-gray-400 truncate">
+          Automated Market Trading
+        </div>
       </div>
     </div>
   );
@@ -196,13 +221,13 @@ function TickerRibbon() {
   return (
     <div className="border-b border-white/10 bg-[rgba(255,255,255,0.03)] overflow-hidden">
       <div className="flex items-center">
-        <div className="flex items-center gap-2 px-4 py-2 border-r border-white/10
-                        bg-gradient-to-r from-brand-600/20 to-transparent whitespace-nowrap">
+        <div className="flex items-center gap-2 px-2 sm:px-4 py-2 border-r border-white/10
+                        bg-gradient-to-r from-brand-600/20 to-transparent whitespace-nowrap shrink-0">
           <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse shadow-[0_0_8px_rgba(16,185,129,0.8)]" />
-          <span className="text-[10.5px] font-bold uppercase tracking-[0.2em] text-white">Markets</span>
+          <span className="text-[9.5px] sm:text-[10.5px] font-bold uppercase tracking-[0.2em] text-white">Markets</span>
         </div>
-        <div className="flex-1 overflow-hidden relative">
-          <div className="flex items-center gap-8 whitespace-nowrap py-2 px-6
+        <div className="flex-1 overflow-hidden relative min-w-0">
+          <div className="flex items-center gap-6 sm:gap-8 whitespace-nowrap py-2 px-3 sm:px-6
                           animate-[tickerScroll_60s_linear_infinite] hover:[animation-play-state:paused]">
             {strip.map((r, i) => {
               const up = r.p >= 0;
@@ -577,23 +602,23 @@ function SentimentStrip() {
   const biasCls = p >= 55 ? 'text-emerald-300' : p <= 45 ? 'text-red-300' : 'text-amber-300';
   return (
     <div className="border-t border-white/10 bg-[rgba(255,255,255,0.025)]">
-      <div className="flex items-center gap-4 px-4 py-2.5">
-        <div className="flex items-center gap-2 shrink-0">
+      <div className="flex items-center gap-2 sm:gap-4 px-3 sm:px-4 py-2 sm:py-2.5">
+        <div className="hidden sm:flex items-center gap-2 shrink-0">
           <CircleDot className="w-4 h-4 text-brand-300" />
           <span className="text-[10px] font-bold uppercase tracking-[0.2em] text-white">Market Bias</span>
         </div>
-        <div className="flex-1 flex items-center gap-3 min-w-0">
-          <span className="text-[10.5px] text-emerald-300 font-bold mono shrink-0">BULLS {p.toFixed(1)}%</span>
-          <div className="flex-1 flex rounded-md overflow-hidden h-2.5 border border-white/10 bg-black/30">
+        <div className="flex-1 flex items-center gap-2 sm:gap-3 min-w-0">
+          <span className="text-[9.5px] sm:text-[10.5px] text-emerald-300 font-bold mono shrink-0">BULLS {p.toFixed(1)}%</span>
+          <div className="flex-1 flex rounded-md overflow-hidden h-2 sm:h-2.5 border border-white/10 bg-black/30 min-w-0">
             <div className="transition-all duration-700"
                  style={{ width: `${p}%`, background: 'linear-gradient(90deg, #065f46, #10b981)' }} />
             <div className="transition-all duration-700"
                  style={{ width: `${bear}%`, background: 'linear-gradient(90deg, #ef4444, #7f1d1d)' }} />
           </div>
-          <span className="text-[10.5px] text-red-300 font-bold mono shrink-0">BEARS {bear.toFixed(1)}%</span>
+          <span className="text-[9.5px] sm:text-[10.5px] text-red-300 font-bold mono shrink-0">BEARS {bear.toFixed(1)}%</span>
         </div>
         <div className="shrink-0 flex items-center gap-2">
-          <span className={`text-[10.5px] font-bold uppercase tracking-[0.2em] ${biasCls}`}>{bias}</span>
+          <span className={`text-[9.5px] sm:text-[10.5px] font-bold uppercase tracking-[0.2em] ${biasCls}`}>{bias}</span>
           <span className="hidden md:inline text-[10px] text-gray-500 border-l border-white/10 pl-3">
             Sample · Real OI bias serves after sign-in
           </span>
