@@ -487,18 +487,52 @@ function LedgerView() {
 }
 
 function LedgerTable({ data }) {
+  const [showIdx, setShowIdx] = useState(false);
   if (!data) return <Empty>Loading…</Empty>;
   if (!data.rows?.length) return <Empty>No trades for the chosen filters.</Empty>;
+
+  const idxCols = new Set(data.index_columns || []);
+  const optCols = new Set(data.option_columns || []);
+  const columns = (data.columns || []).filter((c) => showIdx || !idxCols.has(c));
+
+  const rupee = (v) => {
+    if (!isNum(v)) return v || '—';
+    const n = Number(v);
+    const sign = n >= 0 ? '+' : '−';
+    return `${sign}₹${Math.abs(Math.round(n)).toLocaleString('en-IN')}`;
+  };
+
   return (
-    <Section title={`Trades (${data.count}) — audit columns`}
-      tip="Date | Sig | Entry | Exit | Dir | Sc | EntSpot | IdxPnL | MaxFav | MaxAdv | Result — the exact shape the research asked for.">
+    <Section
+      title={`Trades (${data.count}) — option P&L`}
+      tip="Strike / Buy@ / Sell@ / OptPts / ₹ PnL — the actual option bought, its entry and exit premium, points, and rupee P&L. Index columns are audit-only and hidden by default — toggle them on if you want to see what the underlying did.">
+      <div className="flex items-center justify-between mb-2">
+        <div className="text-[11px] text-gray-500">
+          Buy@ / Sell@ are the option's premium per unit. OptPts = Sell − Buy − costs. ₹ PnL = OptPts × Qty.
+          Rows where the premium could not be sourced (backtest without option data) show — in those cells.
+        </div>
+        <button
+          type="button"
+          onClick={() => setShowIdx((v) => !v)}
+          className="btn-secondary !py-1 !px-2.5 text-[11px]"
+          title="Toggle the index-point audit columns (EntSpot, ExtSpot, IdxPts, IdxMaxFav, IdxMaxAdv)"
+        >
+          {showIdx ? 'Hide index audit' : 'Show index audit'}
+        </button>
+      </div>
       <div className="overflow-x-auto">
         <table className="w-full text-[12px]">
           <thead className="text-[10px] uppercase tracking-wider text-gray-500">
             <tr className="border-b border-surface-3">
               <th className="px-2 py-1.5 text-left">#</th>
               <th className="px-2 py-1.5 text-left">Index</th>
-              {data.columns.map((c) => <th key={c} className="px-2 py-1.5 text-left">{c}</th>)}
+              <th className="px-2 py-1.5 text-left">Mode</th>
+              {columns.map((c) => (
+                <th
+                  key={c}
+                  className={`px-2 py-1.5 text-left ${optCols.has(c) ? 'text-sky-300/80' : ''}`}
+                >{c}</th>
+              ))}
               <th className="px-2 py-1.5 text-left">Reason</th>
             </tr>
           </thead>
@@ -507,18 +541,37 @@ function LedgerTable({ data }) {
               <tr key={r._id} className={`border-b border-surface-3/50 ${r._ambiguous ? 'bg-amber-500/5' : ''}`}>
                 <td className="px-2 py-1 mono text-gray-500">{data.rows.length - i}</td>
                 <td className="px-2 py-1"><Badge>{r._index}</Badge></td>
-                {data.columns.map((c) => {
+                <td className="px-2 py-1">
+                  <Badge cls={r._mode === 'live' ? 'bg-rose-500/15 text-rose-300' : 'bg-surface-3 text-gray-400'}>
+                    {(r._mode || 'paper').toUpperCase()}
+                  </Badge>
+                </td>
+                {columns.map((c) => {
                   const v = r[c];
-                  const cell = c === 'Dir' ? <SideBadge side={v} />
-                    : c === 'Result' ? <Badge cls={v === 'WIN' ? 'bg-emerald-500/15 text-emerald-300'
-                      : v === 'LOSS' ? 'bg-red-500/15 text-red-300' : 'bg-surface-3 text-gray-300'}>{v || '—'}</Badge>
-                    : c === 'IdxPnL' ? <span className={`mono ${tone(v)}`}>{isNum(v) ? fmtNum(v, 2) : (v || '—')}</span>
-                    : <span className="mono text-gray-200">{v === '' || v == null ? '—' : v}</span>;
-                  return <td key={c} className="px-2 py-1">{cell}</td>;
+                  let cell;
+                  if (c === 'Dir') cell = <SideBadge side={v} />;
+                  else if (c === 'Result') cell = (
+                    <Badge cls={v === 'WIN' ? 'bg-emerald-500/15 text-emerald-300'
+                      : v === 'LOSS' ? 'bg-red-500/15 text-red-300'
+                      : 'bg-surface-3 text-gray-300'}>{v || '—'}</Badge>
+                  );
+                  else if (c === '₹ PnL') cell = <span className={`mono font-bold ${tone(v)}`}>{rupee(v)}</span>;
+                  else if (c === 'OptPts' || c === 'IdxPts') cell = <span className={`mono ${tone(v)}`}>{isNum(v) ? fmtNum(v, 2) : (v || '—')}</span>;
+                  else if (c === 'Strike') cell = (
+                    <span className="mono text-gray-100 font-semibold" title={r._option_symbol || ''}>{v || '—'}</span>
+                  );
+                  else if (c === 'Buy@' || c === 'Sell@') cell = (
+                    <span className="mono text-gray-200">{isNum(v) ? fmtNum(v, 2) : '—'}</span>
+                  );
+                  else cell = <span className="mono text-gray-200">{v === '' || v == null ? '—' : v}</span>;
+                  return <td key={c} className={`px-2 py-1 ${optCols.has(c) ? 'bg-sky-500/[0.03]' : ''}`}>{cell}</td>;
                 })}
                 <td className="px-2 py-1 text-[10.5px] text-gray-500">
                   {r._exit_reason || (r._state === 'OPEN' ? 'open' : '')}
                   {r._ambiguous ? ' · ambiguous (SL/TGT same candle)' : ''}
+                  {r._option_source && r._option_source !== 'broker_order' && r._option_source !== 'broker_quote' && r._option_source !== 'store'
+                    ? ' · premium unavailable'
+                    : ''}
                 </td>
               </tr>
             ))}

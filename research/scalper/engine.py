@@ -35,6 +35,7 @@ from core.logger import get_logger
 from core.models import OIBiasTick
 from research.oi_lab import indices as IX
 from research.scalper import config as CFG
+from research.scalper import premium as PX
 from research.scalper import signals as SIG
 from research.scalper.models import ScalperSkippedSignal, ScalperTrade
 
@@ -156,13 +157,84 @@ def _close_trade(db, t: ScalperTrade, exit_bar: dict, reason: str, icfg: dict,
     t.net_points = p["net"]
     t.max_fav = exc["max_fav"]
     t.max_adv = exc["max_adv"]
-    t.result = SIG.classify(t.net_points)
+
+    # ── Option exit premium + ₹ P&L ──────────────────────────────────────
+    # Preference order mirrors entry: broker quote while live is up, store
+    # otherwise. For live positions we also try the sell order's average
+    # price after _place_live_sell runs below (added back in via events).
+    snap = t.config_snapshot or {}
+    expiry_s = t.option_expiry
+    try:
+        expiry = date.fromisoformat(expiry_s) if expiry_s else None
+    except Exception:
+        expiry = None
+    prefer = "live" if t.source == "paper" else "store"
+    opt_exit_px, opt_exit_src = PX.resolve_premium(
+        broker, t.index_key, t.option_symbol, t.option_exchange or "NFO",
+        t.option_strike, t.direction, t.signal_date, int(t.exit_minute or 0),
+        expiry=expiry, prefer=prefer)
+    t.option_exit_premium = opt_exit_px
+    if opt_exit_src != "unavailable":
+        # Keep the entry source as recorded; the exit source goes in events for audit.
+        pass
+
+    if t.option_entry_premium is not None and opt_exit_px is not None:
+        # Costs in rupees per unit — the config's cost/slippage are INDEX points,
+        # so for the option leg we use a simple 0.5 pt slippage default (matches
+        # the config default of 0.5) applied to the option premium in rupees.
+        # This is intentionally small: a tight scalper gets charged no more than
+        # a spread-crossing on premium. Users who want a bigger cost say so.
+        opt_cost = 0.0
+        slip = float(icfg.get("slippage_points") or 0.0)
+        if slip > 0:
+            # one crossing on the option bid/ask ≈ slippage in points
+            opt_cost = float(slip)
+        pnl = _option_pnl(float(t.option_entry_premium), float(opt_exit_px),
+                          int(t.option_qty or 0), opt_cost)
+        t.option_gross_pts = pnl["gross"]
+        t.option_cost_pts = pnl["cost"]
+        t.option_net_pts = pnl["net"]
+        t.option_pnl_inr = pnl["inr"]
+        # Premium excursions over the bars in-between — one store or broker
+        # call per bar would be too chatty; we take favour / adverse from the
+        # recorded minute closes of the option when market_store has them
+        # (backtest and past-day paper); else leave None.
+        try:
+            fav = 0.0
+            adv = 0.0
+            for b in bars_after:
+                px = PX.store_price(t.index_key, float(t.option_strike or 0.0),
+                                    t.direction, t.signal_date, int(b["minute"]),
+                                    expiry=expiry)
+                if px is None:
+                    continue
+                d = float(px) - float(t.option_entry_premium)
+                if d > fav:
+                    fav = d
+                if (-d) > adv:
+                    adv = -d
+            if fav or adv:
+                t.option_max_fav_pts = round(fav, 2)
+                t.option_max_adv_pts = round(adv, 2)
+        except Exception as exc:
+            logger.debug("option excursion walk failed for #%s: %s", t.id, exc)
+
+    # Result is judged on the OPTION P&L when we have it, else fall back to
+    # the index audit so the ledger always has a verdict.
+    if t.option_net_pts is not None:
+        t.result = SIG.classify(float(t.option_net_pts))
+    else:
+        t.result = SIG.classify(float(t.net_points or 0))
     t.ambiguous = bool(ambiguous or t.ambiguous)
     t.state = "CLOSED"
     events = list(t.events or [])
     events.append({"at": datetime.utcnow().isoformat(), "what": "exit",
                    "reason": reason, "minute": t.exit_minute,
-                   "spot": t.exit_spot, "net": t.net_points})
+                   "spot": t.exit_spot, "idx_net": t.net_points,
+                   "opt_exit_premium": opt_exit_px,
+                   "opt_exit_src": opt_exit_src,
+                   "opt_net": t.option_net_pts,
+                   "opt_pnl_inr": t.option_pnl_inr})
 
     # Live sell: only if this trade was opened as live and we have the broker + symbol
     snap = t.config_snapshot or {}
@@ -175,11 +247,26 @@ def _close_trade(db, t: ScalperTrade, exit_bar: dict, reason: str, icfg: dict,
             snap2["broker_exit_order_id"] = sell["order_id"]
             snap2["broker_exit_tag"] = sell["tag"]
             t.config_snapshot = snap2
+            # Prefer the actual sell fill when the broker reports it; else keep
+            # the quote-based exit premium set a few lines above.
+            fill = PX.broker_fill_price(broker, sell["order_id"])
+            if fill is not None and t.option_entry_premium is not None:
+                t.option_exit_premium = float(fill)
+                opt_cost = float(icfg.get("slippage_points") or 0.0)
+                pnl = _option_pnl(float(t.option_entry_premium), float(fill),
+                                  int(t.option_qty or 0), opt_cost)
+                t.option_gross_pts = pnl["gross"]
+                t.option_cost_pts = pnl["cost"]
+                t.option_net_pts = pnl["net"]
+                t.option_pnl_inr = pnl["inr"]
+                t.result = SIG.classify(float(t.option_net_pts))
             events.append({"at": datetime.utcnow().isoformat(), "what": "live_sell_sent",
-                           "order_id": sell["order_id"], "tag": sell["tag"], "reason": reason})
-            logger.info("scalper live SELL sent: #%s %s qty=%s oid=%s reason=%s",
+                           "order_id": sell["order_id"], "tag": sell["tag"],
+                           "reason": reason, "exit_premium": t.option_exit_premium,
+                           "opt_pnl_inr": t.option_pnl_inr})
+            logger.info("scalper live SELL sent: #%s %s qty=%s oid=%s reason=%s premium=%s",
                         t.id, snap["broker_symbol"], snap.get("broker_qty"),
-                        sell["order_id"], reason)
+                        sell["order_id"], reason, t.option_exit_premium)
         else:
             events.append({"at": datetime.utcnow().isoformat(), "what": "live_sell_failed",
                            "why": sell.get("why") or "unknown", "reason": reason})
@@ -245,6 +332,66 @@ def _place_live_buy(broker, user_id: int, index: str, side: str, spot_px: float,
     except Exception as exc:
         logger.error("scalper live buy failed: %s", exc)
         return {"ok": False, "why": str(exc)[:200]}
+
+
+def _resolve_option_leg(broker, index: str, side: str, spot_px: float,
+                        itm_points: int, day: date) -> dict:
+    """Which option contract this signal maps to, with lot size and expiry.
+
+    Live: uses the same broker instrument master as the Auto Trade — strike from
+    the real listed grid, lot size from the contract record, expiry from the
+    listed set. No calendars, no constants.
+
+    Backtest / no-broker: falls back to the index's rounded-step ATM from the
+    OI Lab registry (``NIFTY`` step 50, ``BANKNIFTY`` 100, ``SENSEX`` 100) so
+    the ledger still shows a strike + direction; expiry and lot_size stay
+    unknown and the ₹ P&L won't be computed until the store or broker fills
+    them in.
+    """
+    if broker is not None:
+        try:
+            from research.oi_autotrade import contracts as CT
+            r = CT.resolve(broker, index, side, spot_px,
+                           expiry_kind="weekly", itm_points=int(itm_points), today=day)
+            if r.get("ok"):
+                return {"ok": True, "symbol": r["tradingsymbol"],
+                        "exchange": r.get("exchange") or "NFO",
+                        "strike": float(r.get("strike") or 0.0),
+                        "lot_size": int(r.get("lot_size") or 0),
+                        "expiry": r.get("expiry"),
+                        "atm": r.get("atm"),
+                        "moneyness": r.get("moneyness") or "ATM"}
+        except Exception as exc:
+            logger.debug("contract resolve failed: %s", exc)
+    # Broker-less fallback — strike rounded from spot by the registry step.
+    try:
+        cfg = IX.get(index)
+        step = int(cfg.get("step") or 50)
+        atm = round(float(spot_px) / step) * step
+        offset = int(itm_points)
+        strike = atm - offset if side == "CE" else atm + offset
+        return {"ok": True, "symbol": None,
+                "exchange": cfg.get("exch") or "NFO",
+                "strike": float(strike), "lot_size": 0, "expiry": None,
+                "atm": float(atm),
+                "moneyness": "ATM" if offset == 0 else f"ITM {offset:g}"}
+    except Exception:
+        return {"ok": False}
+
+
+def _option_pnl(entry_px: float, exit_px: float, qty: int,
+                cost_pts_per_unit: float = 0.0) -> dict:
+    """Buyer-side option P&L in rupees per unit and total ₹.
+
+    A bought call gains when the premium rises; a bought put gains the same way,
+    from a premium rise after entry. So gross = exit - entry regardless of side.
+    """
+    gross = float(exit_px) - float(entry_px)
+    cost = float(cost_pts_per_unit or 0.0)
+    net = gross - cost
+    inr = net * int(qty or 0)
+    return {"gross": round(gross, 2), "cost": round(cost, 2),
+            "net": round(net, 2), "inr": round(inr, 2)}
 
 
 def _place_live_sell(broker, symbol: str, exchange: str, qty: int, trade_id: int,
@@ -324,6 +471,30 @@ def _try_open(db, user_id: int, source: str, index: str, day: date,
                    "source": source, "itm": int(icfg.get("itm_points") or 0),
                    "mode_executed": mode})
 
+    # ── Option leg: resolve the contract and snapshot the entry premium ──
+    # This is why the ledger can show Strike / Buy@ / Sell@ / ₹ P&L. We resolve
+    # whether we're going live or paper — the ledger column shape stays the
+    # same for every trade. When the broker is unavailable (backtest) the
+    # strike comes from the OI Lab step grid and the premium is looked up
+    # from the parquet market_store.
+    itm = int(icfg.get("itm_points") or 0)
+    leg = _resolve_option_leg(broker, index, sig.direction, entry_spot, itm, day)
+    opt_source = "unavailable"
+    entry_premium: Optional[float] = None
+    if leg.get("ok"):
+        prefer = "live" if source == "paper" else "store"
+        entry_premium, opt_source = PX.resolve_premium(
+            broker, index, leg.get("symbol"), leg.get("exchange") or "NFO",
+            leg.get("strike"), sig.direction, day, entry_minute,
+            expiry=leg.get("expiry"), prefer=prefer)
+        events.append({"at": datetime.utcnow().isoformat(), "what": "option_leg",
+                       "symbol": leg.get("symbol"), "strike": leg.get("strike"),
+                       "lot_size": leg.get("lot_size"),
+                       "expiry": str(leg.get("expiry") or ""),
+                       "entry_premium": entry_premium, "source": opt_source})
+
+    opt_qty = int(leg.get("lot_size") or 0) * 1   # Scalper: 1 lot
+
     t = ScalperTrade(
         user_id=user_id, source=source, run_id=run_id,
         index_key=index, direction=sig.direction, state="OPEN",
@@ -331,10 +502,21 @@ def _try_open(db, user_id: int, source: str, index: str, day: date,
         signal_score=sig.signal_score, signal_spot=sig.signal_spot,
         entry_minute=entry_minute, entry_spot=entry_spot,
         entry_at=datetime.utcnow(),
+        option_symbol=leg.get("symbol"),
+        option_exchange=leg.get("exchange"),
+        option_strike=leg.get("strike"),
+        option_type=sig.direction,
+        option_expiry=(str(leg.get("expiry")) if leg.get("expiry") else None),
+        option_moneyness=leg.get("moneyness"),
+        option_lot_size=int(leg.get("lot_size") or 0),
+        option_qty=opt_qty,
+        option_entry_premium=entry_premium,
+        option_source=opt_source,
         config_snapshot={**snapshot, "mode": mode,
-                         "itm_points": int(icfg.get("itm_points") or 0),
+                         "itm_points": itm,
                          "mode_requested": want_mode,
-                         "live_why": live_why},
+                         "live_why": live_why,
+                         "option_atm": leg.get("atm")},
         events=events,
     )
     db.add(t)
@@ -359,11 +541,31 @@ def _try_open(db, user_id: int, source: str, index: str, day: date,
                          "broker_moneyness": res.get("moneyness"),
                          "broker_expiry": res.get("expiry")})
             t.config_snapshot = snap
+            # Overwrite the option leg with the broker-confirmed values so the
+            # ledger shows the real contract that got filled.
+            t.option_symbol = res["symbol"]
+            t.option_exchange = res.get("exchange")
+            t.option_lot_size = int(res.get("lot_size") or 0)
+            t.option_qty = int(res.get("qty") or 0)
+            t.option_moneyness = res.get("moneyness") or t.option_moneyness
+            if res.get("expiry"):
+                t.option_expiry = str(res["expiry"])
+            # Try the actual fill price first (most honest P&L); fall back to a
+            # fresh quote if the order is still pending when we look.
+            fill = PX.broker_fill_price(broker, res["order_id"])
+            if fill is None:
+                fill = PX.live_quote(broker, res["symbol"], res.get("exchange") or "NFO")
+            if fill is not None:
+                t.option_entry_premium = float(fill)
+                t.option_source = "broker_order" if PX.broker_fill_price(
+                    broker, res["order_id"]) is not None else "broker_quote"
             new_events.append({"at": datetime.utcnow().isoformat(), "what": "live_buy_sent",
                                "order_id": res["order_id"], "symbol": res["symbol"],
-                               "qty": res["qty"], "tag": res["tag"]})
-            logger.info("scalper live BUY sent: #%s %s %s qty=%s oid=%s",
-                        t.id, index, res["symbol"], res["qty"], res["order_id"])
+                               "qty": res["qty"], "tag": res["tag"],
+                               "entry_premium": t.option_entry_premium})
+            logger.info("scalper live BUY sent: #%s %s %s qty=%s oid=%s premium=%s",
+                        t.id, index, res["symbol"], res["qty"], res["order_id"],
+                        t.option_entry_premium)
         else:
             # Live order failed — leave the row open as paper. This preserves the
             # research trail; the user sees a clear reason in the events audit.
@@ -633,6 +835,7 @@ def today_snapshot(db, user_id: int) -> dict:
                               ScalperTrade.signal_date == day,
                               ScalperTrade.state == "CLOSED").all())
     realised = sum((t.net_points or 0) for t in closed_today)
+    realised_inr = sum((t.option_pnl_inr or 0) for t in closed_today)
     unrealised = _unrealised_sum(opens, scores)
     return {
         "status": "ok",
@@ -651,6 +854,7 @@ def today_snapshot(db, user_id: int) -> dict:
             "entries": len(closed_today) + len(opens),
             "closed": len(closed_today),
             "realised_points": round(realised, 2),
+            "realised_inr": round(realised_inr, 0),
             "unrealised_points": round(unrealised, 2),
         },
     }
@@ -704,6 +908,22 @@ def _serialize_trade(t: ScalperTrade, scores: Optional[dict] = None) -> dict:
         "result": t.result,
         "ambiguous": bool(t.ambiguous),
         "live_pnl_points": round(live_pnl, 2) if live_pnl is not None else None,
+        # Option leg (what actually trades)
+        "option_symbol": t.option_symbol,
+        "option_strike": t.option_strike,
+        "option_type": t.option_type,
+        "option_expiry": t.option_expiry,
+        "option_moneyness": t.option_moneyness,
+        "option_lot_size": t.option_lot_size,
+        "option_qty": t.option_qty,
+        "option_entry_premium": t.option_entry_premium,
+        "option_exit_premium": t.option_exit_premium,
+        "option_gross_pts": t.option_gross_pts,
+        "option_net_pts": t.option_net_pts,
+        "option_pnl_inr": t.option_pnl_inr,
+        "option_max_fav_pts": t.option_max_fav_pts,
+        "option_max_adv_pts": t.option_max_adv_pts,
+        "option_source": t.option_source,
     }
 
 
@@ -725,27 +945,59 @@ def ledger(db, user_id: int, source: str = "paper", run_id: Optional[str] = None
                        ScalperTrade.signal_minute.desc())
               .limit(max(1, min(int(limit), 10000))).all())
 
+    def _opt(v, nd=2):
+        try:
+            return round(float(v), nd) if v is not None else ""
+        except Exception:
+            return ""
+
     def _r(t: ScalperTrade) -> dict:
         return {
+            # Core trade identity
             "Date": t.signal_date.isoformat() if t.signal_date else "",
             "Sig": CFG.hhmm(t.signal_minute),
             "Entry": CFG.hhmm(t.entry_minute or 0),
             "Exit": CFG.hhmm(t.exit_minute) if t.exit_minute is not None else "",
             "Dir": t.direction,
-            "Sc": round(float(t.signal_score), 1) if t.signal_score is not None else "",
-            "EntSpot": round(float(t.entry_spot), 2) if t.entry_spot is not None else "",
-            "IdxPnL": round(float(t.net_points), 2) if t.net_points is not None else "",
-            "MaxFav": round(float(t.max_fav), 2) if t.max_fav is not None else "",
-            "MaxAdv": round(float(t.max_adv), 2) if t.max_adv is not None else "",
+            "Sc": _opt(t.signal_score, 1),
+            # Option leg — the actual trade
+            "Strike": (f"{int(t.option_strike)} {t.direction}"
+                        if t.option_strike is not None else ""),
+            "Money": t.option_moneyness or "",
+            "Qty": int(t.option_qty) if t.option_qty else "",
+            "Buy@": _opt(t.option_entry_premium, 2),
+            "Sell@": _opt(t.option_exit_premium, 2),
+            "OptPts": _opt(t.option_net_pts, 2),
+            "₹ PnL": _opt(t.option_pnl_inr, 0),
+            "OptMaxFav": _opt(t.option_max_fav_pts, 2),
+            "OptMaxAdv": _opt(t.option_max_adv_pts, 2),
+            # Index audit (secondary — collapsed in UI by default)
+            "EntSpot": _opt(t.entry_spot, 2),
+            "ExtSpot": _opt(t.exit_spot, 2),
+            "IdxPts": _opt(t.net_points, 2),
+            "IdxMaxFav": _opt(t.max_fav, 2),
+            "IdxMaxAdv": _opt(t.max_adv, 2),
+            # Verdict
             "Result": t.result or ("OPEN" if t.state == "OPEN" else ""),
+            # Metadata
             "_id": t.id, "_index": t.index_key,
             "_state": t.state, "_source": t.source, "_run_id": t.run_id,
             "_ambiguous": bool(t.ambiguous), "_exit_reason": t.exit_reason,
+            "_mode": ((t.config_snapshot or {}).get("mode") or "paper"),
+            "_option_symbol": t.option_symbol,
+            "_option_expiry": t.option_expiry,
+            "_option_source": t.option_source,
         }
 
     return {
-        "columns": ["Date", "Sig", "Entry", "Exit", "Dir", "Sc", "EntSpot",
-                    "IdxPnL", "MaxFav", "MaxAdv", "Result"],
+        "columns": ["Date", "Sig", "Entry", "Exit", "Dir", "Sc",
+                    "Strike", "Money", "Qty", "Buy@", "Sell@", "OptPts", "₹ PnL",
+                    "OptMaxFav", "OptMaxAdv",
+                    "EntSpot", "ExtSpot", "IdxPts", "IdxMaxFav", "IdxMaxAdv",
+                    "Result"],
+        "index_columns": ["EntSpot", "ExtSpot", "IdxPts", "IdxMaxFav", "IdxMaxAdv"],
+        "option_columns": ["Strike", "Money", "Qty", "Buy@", "Sell@", "OptPts",
+                            "₹ PnL", "OptMaxFav", "OptMaxAdv"],
         "rows": [_r(t) for t in rows],
         "count": len(rows),
     }

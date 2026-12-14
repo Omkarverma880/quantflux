@@ -518,6 +518,27 @@ async def lifespan(app: FastAPI):
             "company": "VARCHAR(120)",
             "holding_pct": "NUMERIC(10,4)",
         })
+        # Scalper: option leg columns added later so the ledger shows the
+        # contract bought, premium in/out and ₹ P&L instead of only index audit.
+        _ensure_columns(engine, "scalper_trade", {
+            "option_symbol": "VARCHAR(40)",
+            "option_exchange": "VARCHAR(8)",
+            "option_strike": "DOUBLE PRECISION",
+            "option_type": "VARCHAR(2)",
+            "option_expiry": "VARCHAR(12)",
+            "option_moneyness": "VARCHAR(10)",
+            "option_lot_size": "INTEGER",
+            "option_qty": "INTEGER",
+            "option_entry_premium": "DOUBLE PRECISION",
+            "option_exit_premium": "DOUBLE PRECISION",
+            "option_gross_pts": "DOUBLE PRECISION",
+            "option_cost_pts": "DOUBLE PRECISION",
+            "option_net_pts": "DOUBLE PRECISION",
+            "option_pnl_inr": "DOUBLE PRECISION",
+            "option_max_fav_pts": "DOUBLE PRECISION",
+            "option_max_adv_pts": "DOUBLE PRECISION",
+            "option_source": "VARCHAR(16)",
+        })
     except Exception as e:
         print(f"[LIFESPAN] DB init error (non-fatal): {e}", flush=True)
 
