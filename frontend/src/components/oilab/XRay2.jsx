@@ -6,7 +6,7 @@ import {
 import {
   TrendingUp, TrendingDown, Zap, ArrowUpRight, ArrowDownRight, Target, Shield,
   Activity, Layers, ChevronRight, Sparkles, Search, PlayCircle, PauseCircle,
-  SkipBack, SkipForward, RefreshCw, AlertTriangle, Fingerprint, Compass,
+  SkipBack, SkipForward, RefreshCw, AlertTriangle, Fingerprint, Compass, CircleDot,
 } from 'lucide-react';
 import { api } from '../../api';
 import { fmtInt, fmtNum, fmtPct, fmtQty, isNum, Section, Tip, Empty } from './ui';

@@ -16,12 +16,20 @@ import numpy as np
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 
+from sqlalchemy.orm import Session
+
 from core.auth import login_required
+from core.database import get_db
 from core.logger import get_logger
+from research.anchored_vwap import config as CFG
 from research.anchored_vwap import engine as E
 
 router = APIRouter()
 logger = get_logger("api.anchored_vwap")
+
+
+class ConfigReq(BaseModel):
+    updates: dict = {}
 
 
 def json_safe(o):
@@ -81,6 +89,21 @@ class BacktestReq(BaseModel):
 @safe("meta")
 def meta(user_id: int = Depends(login_required)):
     return {"status": "ok", **E.meta()}
+
+
+@router.get("/config")
+@safe("config_get")
+def config_get(user_id: int = Depends(login_required), db: Session = Depends(get_db)):
+    cfg = CFG.load(db, user_id)
+    return {"status": "ok", "config": cfg, "modes": CFG.modes(cfg)}
+
+
+@router.post("/config")
+@safe("config_set")
+def config_set(req: ConfigReq, user_id: int = Depends(login_required),
+               db: Session = Depends(get_db)):
+    cfg = CFG.save(db, user_id, req.updates or {})
+    return {"status": "ok", "config": cfg, "modes": CFG.modes(cfg)}
 
 
 @router.post("/backtest")

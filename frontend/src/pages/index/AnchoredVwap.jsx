@@ -39,10 +39,12 @@ const daysAgo = (n) => new Date(Date.now() - n * 864e5).toISOString().slice(0, 1
 
 export default function AnchoredVwap() {
   const [meta, setMeta] = useState(null);
-  const [tab, setTab] = useState('setup');     // setup | results
+  const [tab, setTab] = useState('setup');     // setup | results | settings
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
   const [result, setResult] = useState(null);
+  const [liveCfg, setLiveCfg] = useState(null);     // stored config (paper/live per index)
+  const [modeBusy, setModeBusy] = useState(false);
 
   // config
   const [cfg, setCfg] = useState({
@@ -69,7 +71,37 @@ export default function AnchoredVwap() {
     api.anchoredVwapMeta().then((r) => {
       if (r?.status === 'ok') setMeta(r);
     }).catch(() => {});
+    api.anchoredVwapConfig().then((r) => {
+      if (r?.status === 'ok') setLiveCfg(r.config);
+    }).catch(() => {});
   }, []);
+
+  // Paper/Live switch — matches the Scalper pattern: paper default, STICKY,
+  // confirm before going live. Nothing else in the page or engine ever flips
+  // the mode by itself.
+  const switchMode = async (idx, mode) => {
+    if (mode === 'live') {
+      const ok = window.confirm(
+        `Switch ${idx} Anchored VWAP to LIVE?\n\n`
+        + `From the next qualifying signal, this strategy will intend to place REAL `
+        + 'broker orders on your Zerodha account for the configured instrument & lots.\n\n'
+        + 'LIVE still requires:\n'
+        + '  • TRADING_ENABLED is on\n'
+        + '  • the app is NOT in global paper mode\n'
+        + '  • the risk fence is clear\n'
+        + 'If any gate fails, the signal falls back to paper and the reason is logged.\n\n'
+        + `Only ${idx} changes — other indices keep their own mode. ${idx} stays LIVE until you switch it back.`,
+      );
+      if (!ok) return;
+    }
+    setModeBusy(true);
+    try {
+      const r = await api.anchoredVwapSaveConfig({ indices: { [idx]: { mode } } });
+      if (r?.status === 'error') setErr(r.message);
+      else setLiveCfg(r.config);
+    } catch (e) { setErr(String(e?.message || e)); }
+    finally { setModeBusy(false); }
+  };
 
   const run = useCallback(async () => {
     setBusy(true); setErr(''); setResult(null);
@@ -97,9 +129,33 @@ export default function AnchoredVwap() {
         </p>
       </div>
 
+      {/* Mode strip — paper/live per index, always visible, matches Scalper's look */}
+      {liveCfg && (
+        <div className="flex items-center gap-2 flex-wrap">
+          <span className="text-[10.5px] uppercase tracking-[0.18em] text-gray-500 font-semibold">Mode</span>
+          {['NIFTY', 'SENSEX', 'BANKNIFTY'].map((idx) => {
+            const m = (liveCfg.indices?.[idx]?.mode) || 'paper';
+            const isLive = m === 'live';
+            return (
+              <span key={idx}
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-bold tracking-wide ${
+                  isLive ? 'border-red-500/50 bg-red-500/15 text-red-300' : 'border-surface-3 bg-surface-2 text-gray-300'}`}>
+                <span className={`w-1.5 h-1.5 rounded-full ${isLive ? 'bg-red-400 animate-pulse shadow-[0_0_8px_rgba(248,113,113,0.8)]' : 'bg-gray-500'}`} />
+                {idx} · {isLive ? 'LIVE' : 'PAPER'}
+              </span>
+            );
+          })}
+          <button onClick={() => setTab('settings')}
+            className="ml-1 text-[11px] text-brand-300 hover:text-white underline-offset-2 hover:underline">
+            change
+          </button>
+        </div>
+      )}
+
       {/* Tabs */}
       <div className="flex items-center gap-2 border-b border-surface-3">
-        {[['setup', 'Setup', Target], ['results', 'Results', BarChart3]].map(([id, lbl, Icon]) => (
+        {[['setup', 'Setup', Target], ['results', 'Results', BarChart3],
+          ['settings', 'Settings', Shield]].map(([id, lbl, Icon]) => (
           <button key={id} onClick={() => setTab(id)}
             disabled={id === 'results' && !result}
             className={`flex items-center gap-1.5 px-3 py-2 text-sm font-semibold border-b-2 -mb-px transition
@@ -124,6 +180,75 @@ export default function AnchoredVwap() {
       {tab === 'results' && result && (
         <ResultsPanel result={result} />
       )}
+
+      {tab === 'settings' && (
+        <SettingsPanel cfg={liveCfg} switchMode={switchMode} busy={modeBusy} />
+      )}
+    </div>
+  );
+}
+
+/* ─────────────────────────────────────────────────────────────── */
+/*                        Settings (mode)                           */
+/* ─────────────────────────────────────────────────────────────── */
+
+function SettingsPanel({ cfg, switchMode, busy }) {
+  if (!cfg) {
+    return <div className="card text-center py-8 text-gray-500">Loading settings…</div>;
+  }
+  const idx_list = ['NIFTY', 'SENSEX', 'BANKNIFTY'];
+  return (
+    <div className="space-y-4">
+      <div className="card">
+        <div className="flex items-center gap-2 mb-1">
+          <Shield className="w-4 h-4 text-brand-400" />
+          <h3 className="text-sm font-semibold text-white">Paper / Live mode — per index</h3>
+        </div>
+        <p className="text-[12px] text-gray-500 mb-3 leading-relaxed">
+          Each index defaults to <b className="text-gray-300">PAPER</b> and stays paper
+          until you flip it to LIVE. Mode is sticky — once set, it survives restarts,
+          reloads and backtest runs. Even when live is set, broker orders fire only if
+          the global TRADING_ENABLED is on, the app is not in paper mode and the risk
+          fence is clear; otherwise the signal falls back to paper automatically.
+        </p>
+        <div className="grid gap-3 md:grid-cols-3">
+          {idx_list.map((idx) => {
+            const m = cfg.indices?.[idx]?.mode || 'paper';
+            const isLive = m === 'live';
+            return (
+              <div key={idx}
+                className={`rounded-lg border p-3 ${isLive ? 'border-red-500/50 bg-red-500/5' : 'border-surface-3 bg-surface-2'}`}>
+                <div className="flex items-center justify-between mb-2">
+                  <span className="text-[13px] font-bold text-white">{idx}</span>
+                  <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10.5px] font-bold tracking-wider
+                    ${isLive ? 'bg-red-500/20 text-red-300' : 'bg-surface-3 text-gray-300'}`}>
+                    <span className={`w-1.5 h-1.5 rounded-full ${isLive ? 'bg-red-400 animate-pulse' : 'bg-gray-500'}`} />
+                    {isLive ? 'LIVE' : 'PAPER'}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button onClick={() => switchMode(idx, 'paper')} disabled={busy || !isLive}
+                    className={`flex-1 px-2 py-1.5 rounded-md text-[11.5px] font-semibold border transition ${
+                      !isLive ? 'border-brand-500 bg-brand-500/15 text-brand-300'
+                        : 'border-surface-3 text-gray-400 hover:text-white'}`}>
+                    Paper
+                  </button>
+                  <button onClick={() => switchMode(idx, 'live')} disabled={busy || isLive}
+                    className={`flex-1 px-2 py-1.5 rounded-md text-[11.5px] font-semibold border transition ${
+                      isLive ? 'border-red-500 bg-red-500/20 text-red-200'
+                        : 'border-surface-3 text-gray-400 hover:text-white hover:border-red-500/40'}`}>
+                    Go Live
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+      <div className="text-[11px] text-gray-500 leading-relaxed">
+        These settings apply only to the Anchored VWAP strategy. Other strategies
+        (Scalper, Auto Trade, etc.) have their own paper/live settings and stay independent.
+      </div>
     </div>
   );
 }

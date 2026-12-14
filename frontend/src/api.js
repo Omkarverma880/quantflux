@@ -670,6 +670,10 @@ export const api = {
   anchoredVwapBacktest: (body) => request('/index-strategy/anchored-vwap/backtest', {
     method: 'POST', body: JSON.stringify(body || {}),
   }),
+  anchoredVwapConfig: () => request('/index-strategy/anchored-vwap/config'),
+  anchoredVwapSaveConfig: (updates) => request('/index-strategy/anchored-vwap/config', {
+    method: 'POST', body: JSON.stringify({ updates: updates || {} }),
+  }),
 
   scalperLedgerDownload: async (kind, p = {}) => {
     // kind: 'csv' | 'txt'. Fetched with the JWT so a downloadable Blob is returned.
