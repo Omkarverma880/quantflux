@@ -1372,6 +1372,47 @@ function PatternScanner({ indexKey }) {
 
 /* ── Footprint ────────────────────────────────────────────────────── */
 
+/** Custom tooltip for the Footprint chart — Recharts' default pulls each
+ *  series' stroke colour for its text, which on a dark theme reads as unreadable
+ *  blue on near-black. We force high-contrast colours and larger text so the
+ *  delta and CVD values are legible in every theme. */
+function FootprintTooltip({ active, payload, label, proxy }) {
+  if (!active || !payload || !payload.length) return null;
+  const row = payload[0]?.payload || {};
+  const d = Number(row.delta || 0);
+  const c = Number(row.cvd || 0);
+  const close = Number(row.close || 0);
+  const unit = proxy === 'range' ? 'pts' : '';
+  return (
+    <div style={{
+      background: 'var(--chart-tooltip, #0b1220)',
+      border: '2px solid var(--chart-grid, #334155)',
+      borderRadius: 10, padding: '10px 14px', minWidth: 170,
+      boxShadow: '0 10px 30px rgba(0,0,0,0.5)',
+      color: 'var(--chart-tooltip-text, #f1f5f9)',
+      fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 13,
+    }}>
+      <div style={{ fontSize: 14, fontWeight: 800, marginBottom: 6, letterSpacing: 0.3 }}>
+        {label}
+      </div>
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr auto', rowGap: 4, columnGap: 14 }}>
+        <span style={{ color: d >= 0 ? '#7ee6b7' : '#ff8a8a', fontWeight: 700 }}>● Delta</span>
+        <span style={{ color: d >= 0 ? '#d1fbe5' : '#ffd4d4', fontWeight: 800 }}>
+          {d >= 0 ? '+' : ''}{d.toFixed(2)} {unit}
+        </span>
+        <span style={{ color: '#93c5fd', fontWeight: 700 }}>● CVD</span>
+        <span style={{ color: '#dbeafe', fontWeight: 800 }}>
+          {c >= 0 ? '+' : ''}{c.toFixed(2)} {unit}
+        </span>
+        {close > 0 && (<>
+          <span style={{ color: 'rgba(241,245,249,0.6)' }}>Close</span>
+          <span style={{ fontWeight: 700 }}>{close.toFixed(2)}</span>
+        </>)}
+      </div>
+    </div>
+  );
+}
+
 function Footprint({ indexKey }) {
   const [day, setDay] = useState(() => new Date().toISOString().slice(0, 10));
   const [interval, setInterval_] = useState(15);
@@ -1409,6 +1450,12 @@ function Footprint({ indexKey }) {
           {data?.source === 'store' && (
             <span className="px-1.5 py-0.5 rounded text-[9.5px] font-semibold uppercase tracking-wider bg-surface-3 text-gray-400">STORE</span>
           )}
+          {data?.proxy === 'range' && (
+            <span className="px-1.5 py-0.5 rounded text-[9.5px] font-semibold uppercase tracking-wider bg-sky-500/15 text-sky-300"
+                  title="This index spot carries no volume. Activity is weighted by bar range (high − low) instead of volume. Direction is still meaningful; magnitudes are 'range points', not contracts.">
+              RANGE PROXY
+            </span>
+          )}
         </div>
         <div className="flex items-center gap-2">
           <input type="date" className="input-field !py-1 !px-2 text-[12px]" value={day} onChange={(e) => setDay(e.target.value)} />
@@ -1433,19 +1480,28 @@ function Footprint({ indexKey }) {
             <Stat2 label="Net Δ" value={fmtNum(T.net_delta, 0)}
               sub={isNum(data.buy_imbalance_pct) ? `buy imbalance ${fmtNum(data.buy_imbalance_pct, 1)}%` : ''} />
           </div>
-          <div style={{ width: '100%', height: 220 }}>
+          <div style={{ width: '100%', height: 260 }}>
             <ResponsiveContainer>
-              <ComposedChart data={chartData} margin={{ top: 10, right: 10, left: 0, bottom: 0 }}>
-                <CartesianGrid stroke="#232f43" strokeDasharray="3 3" />
-                <XAxis dataKey="time" tick={{ fontSize: 9, fill: '#6b7280' }} />
-                <YAxis yAxisId="d" tick={{ fontSize: 9, fill: '#6b7280' }} />
-                <YAxis yAxisId="c" orientation="right" tick={{ fontSize: 9, fill: '#3987e5' }} />
-                <Tooltip contentStyle={{ background: '#0b1220', border: '1px solid #232f43', fontSize: 12 }} />
-                <ReferenceLine y={0} yAxisId="d" stroke="#6b7280" />
-                <Bar yAxisId="d" dataKey="delta">
-                  {chartData.map((d, i) => <Cell key={i} fill={d.delta >= 0 ? '#199e70' : '#d95926'} />)}
+              <ComposedChart data={chartData} margin={{ top: 14, right: 18, left: 8, bottom: 8 }}>
+                <CartesianGrid stroke="var(--chart-grid, #232f43)" strokeDasharray="3 3" />
+                <XAxis dataKey="time" tick={{ fontSize: 11, fill: 'var(--chart-axis, #cbd5e1)', fontWeight: 600 }}
+                       tickMargin={6} minTickGap={32} />
+                <YAxis yAxisId="d" tick={{ fontSize: 11, fill: '#d4d4d8', fontWeight: 600 }}
+                       width={48}
+                       label={{ value: 'Δ', angle: -90, position: 'insideLeft', offset: 8,
+                                fill: '#d4d4d8', fontSize: 11, fontWeight: 700 }} />
+                <YAxis yAxisId="c" orientation="right"
+                       tick={{ fontSize: 11, fill: '#60a5fa', fontWeight: 600 }}
+                       width={54}
+                       label={{ value: 'CVD', angle: 90, position: 'insideRight', offset: 8,
+                                fill: '#60a5fa', fontSize: 11, fontWeight: 700 }} />
+                <Tooltip content={<FootprintTooltip proxy={data?.proxy} />}
+                         cursor={{ fill: 'rgba(148,163,184,0.10)' }} />
+                <ReferenceLine y={0} yAxisId="d" stroke="var(--chart-axis, #94a3b8)" strokeWidth={1} />
+                <Bar yAxisId="d" dataKey="delta" radius={[2, 2, 0, 0]}>
+                  {chartData.map((d, i) => <Cell key={i} fill={d.delta >= 0 ? '#10b981' : '#ef4444'} />)}
                 </Bar>
-                <Line yAxisId="c" type="monotone" dataKey="cvd" stroke="#3987e5" dot={false} strokeWidth={2} />
+                <Line yAxisId="c" type="monotone" dataKey="cvd" stroke="#60a5fa" dot={false} strokeWidth={2.2} />
               </ComposedChart>
             </ResponsiveContainer>
           </div>

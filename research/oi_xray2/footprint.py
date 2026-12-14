@@ -105,6 +105,16 @@ def day(index: str, trading_date: date, interval_min: int = 1, broker=None) -> d
             "open": "first", "high": "max", "low": "min", "close": "last", "volume": "sum",
         }).dropna(subset=["open", "high", "low", "close"]).reset_index()
 
+    # Indian INDICES (NIFTY, SENSEX, BANKNIFTY) carry NO volume on the spot
+    # feed — Kite returns volume=0 for every index candle. Without a fallback
+    # the whole footprint collapses to zeros. When total volume across the day
+    # is zero, substitute the bar's range (high - low) as an "activity proxy".
+    # The buy/sell split by close-position still conveys where pressure sat,
+    # just scaled by range instead of real volume. This is CLEARLY labelled as
+    # a range-proxy in the returned `note`.
+    total_vol = float(df["volume"].astype(float).fillna(0).sum())
+    use_range_proxy = (total_vol <= 0)
+
     bars: list[dict] = []
     cvd = 0.0
     last_delta_sign = 0
@@ -112,9 +122,11 @@ def day(index: str, trading_date: date, interval_min: int = 1, broker=None) -> d
     for i, r in df.iterrows():
         O, H, L, C, V = float(r["open"]), float(r["high"]), float(r["low"]), float(r["close"]), float(r.get("volume") or 0)
         rng = max(H - L, 1e-9)
+        # Range-weighted activity when there's no real volume (index spots)
+        activity = V if V > 0 else (rng if use_range_proxy else 0.0)
         frac_up = max(0.0, min(1.0, (C - L) / rng))
-        buy = V * frac_up
-        sell = V * (1.0 - frac_up)
+        buy = activity * frac_up
+        sell = activity * (1.0 - frac_up)
         delta = buy - sell
         cvd += delta
         sign = 1 if delta > 0 else (-1 if delta < 0 else 0)
@@ -154,11 +166,18 @@ def day(index: str, trading_date: date, interval_min: int = 1, broker=None) -> d
         imbalance = round(100.0 * pos_delta / (pos_delta + (-neg_delta)), 1)
     return {
         "index": index, "available": True, "source": source,
+        "proxy": "range" if use_range_proxy else "volume",
         "trading_date": trading_date.isoformat(), "interval_min": int(interval_min),
         "bars": bars, "totals": totals, "buy_imbalance_pct": imbalance,
-        "note": ("Approximated from OHLCV — buy / sell volume is split by the close's "
-                 "position inside each bar's range. This is a proxy, not true "
-                 "order-flow footprint, because tick-level trades are not stored."
-                 + (" · Live intraday candles from your broker (not the batch store)."
-                    if source == "live" else "")),
+        "note": (
+            ("Approximated from OHLCV — buy / sell activity is split by the close's "
+             "position inside each bar's range. This is a proxy, not true "
+             "order-flow footprint, because tick-level trades are not stored.")
+            + (" · Live intraday candles from your broker (not the batch store)."
+               if source == "live" else "")
+            + (" · RANGE proxy — this index spot carries no volume, so buy / sell "
+               "are weighted by the bar's range (high − low) instead of volume. "
+               "Directional bias is still meaningful; the absolute numbers are in "
+               "'range points', not contracts." if use_range_proxy else "")
+        ),
     }
