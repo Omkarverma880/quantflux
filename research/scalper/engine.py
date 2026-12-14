@@ -42,6 +42,13 @@ logger = get_logger("research.scalper.engine")
 
 _tick_lock = threading.Lock()
 _last_minute: dict[tuple[int, str], int] = {}
+# User-level rate limit: skip the entire check() when fewer than this many
+# seconds have passed since we last ran for this user. The Scalper acts on
+# 1-minute candles so we never need to run more often than this, and the
+# shared background loop stays responsive for the OI Lab bias-tape writer
+# and every other engine it carries.
+_USER_MIN_GAP_S = 30.0
+_user_last_check: dict[int, float] = {}
 
 
 def _ist_now() -> datetime:
@@ -505,12 +512,26 @@ def process_minute(db, user_id: int, source: str, index: str, bars: list[dict],
 
 
 def check(db, user_id: int, broker=None) -> dict:
-    """Live paper tick — called once per minute per user from the background loop.
+    """Live tick — called from the shared background loop every second.
 
-    Rate-limited in memory: no more than one run per index per minute. A bias-tape row
-    is required; if none has arrived for this minute the index is simply skipped (the
-    OI Lab writes once per minute; we read what has been written).
+    Rate-limited TWICE:
+      1) Per-USER gap of ``_USER_MIN_GAP_S`` seconds. The outer loop runs every
+         second and carries the OI Lab bias-tape writer + 12 other engines; a
+         Scalper that hits the DB every second would slow every other service.
+         We skip early here so the loop stays fast for everyone.
+      2) Per-INDEX minute lock inside the loop below — no more than one run per
+         index per minute, as before.
+    A bias-tape row is required; if none has arrived for this minute the index
+    is simply skipped (the OI Lab writes once per minute; we read what has
+    been written).
     """
+    # (1) user-level rate limit — the cheap first-line guard. No DB touched.
+    now_s = _time.time()
+    last = _user_last_check.get(user_id, 0.0)
+    if (now_s - last) < _USER_MIN_GAP_S:
+        return {"ok": True, "skipped": "rate_limited"}
+    _user_last_check[user_id] = now_s
+
     cfg = CFG.load(db, user_id)
     if not cfg.get("running"):
         return {"ok": True, "paused": True}
