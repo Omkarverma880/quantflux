@@ -665,6 +665,19 @@ export const api = {
   xray2BiasMomentum: (p = {}) => request(`/index-strategy/oi-lab/xray2/bias-momentum?${new URLSearchParams(p || {})}`),
   xray2IvPercentile: (p = {}) => request(`/index-strategy/oi-lab/xray2/iv-percentile?${new URLSearchParams(p || {})}`),
 
+  // Kal Ka Trading Setup — pre-market report inside X-Ray 2.0.
+  // Isolated endpoints; nothing else is affected.
+  kalSnapshot: (p = {}) => request(`/index-strategy/oi-lab/xray2/kal-ka-setup/snapshot?${new URLSearchParams(p || {})}`),
+  kalRebuild: (body) => request('/index-strategy/oi-lab/xray2/kal-ka-setup/snapshot/rebuild', { method: 'POST', body: JSON.stringify(body || {}) }),
+  kalLevelsGet: (p = {}) => request(`/index-strategy/oi-lab/xray2/kal-ka-setup/levels?${new URLSearchParams(p || {})}`),
+  kalLevelsPublish: (body) => request('/index-strategy/oi-lab/xray2/kal-ka-setup/levels', { method: 'POST', body: JSON.stringify(body || {}) }),
+  kalCalendarGet: () => request('/index-strategy/oi-lab/xray2/kal-ka-setup/calendar'),
+  kalCalendarSet: (body) => request('/index-strategy/oi-lab/xray2/kal-ka-setup/calendar', { method: 'POST', body: JSON.stringify(body || {}) }),
+  kalPollGet: (p = {}) => request(`/index-strategy/oi-lab/xray2/kal-ka-setup/poll?${new URLSearchParams(p || {})}`),
+  kalPollSet: (body) => request('/index-strategy/oi-lab/xray2/kal-ka-setup/poll', { method: 'POST', body: JSON.stringify(body || {}) }),
+  kalPollVote: (body) => request('/index-strategy/oi-lab/xray2/kal-ka-setup/poll/vote', { method: 'POST', body: JSON.stringify(body || {}) }),
+  kalPatternScan: (body) => request('/index-strategy/oi-lab/xray2/kal-ka-setup/pattern-scan', { method: 'POST', body: JSON.stringify(body || {}) }),
+
   // Anchored VWAP (Yesterday 1PM) — index strategy with full backtest.
   anchoredVwapMeta: () => request('/index-strategy/anchored-vwap/meta'),
   anchoredVwapBacktest: (body) => request('/index-strategy/anchored-vwap/backtest', {

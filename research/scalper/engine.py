@@ -688,12 +688,28 @@ def process_minute(db, user_id: int, source: str, index: str, bars: list[dict],
                 "closed": [t.id for t in closed_now], "current_score": cur.get("score_close"),
                 "current_spot": cur.get("spot")}
 
-    # Duplicate guard off the DB: same (day, direction) already attempted?
-    dup = next((t for t in todays if t.direction == sig.direction), None)
+    # Duplicate guard — only against currently OPEN same-direction trades.
+    # After a trade closes on TP / SL / SCORE / MAX_HOLD, a fresh same-direction
+    # signal is a legitimate new entry; the daily cap is the only ceiling. The
+    # old test also matched already-closed trades, which killed the second
+    # entry of the day whenever both signals were the same side.
+    dup = next((t for t in todays
+                if t.direction == sig.direction and t.state == "OPEN"), None)
     if dup is not None:
         _record_skip(db, user_id, source, index, sig.direction, day, sig.signal_minute,
                      sig.signal_score, "DUPLICATE",
-                     f"a {sig.direction} trade for {day} already exists (id #{dup.id})",
+                     f"a {sig.direction} trade is already OPEN (id #{dup.id})",
+                     run_id=run_id)
+        return {"index": index, "action": "duplicate", "closed": [t.id for t in closed_now]}
+    # Same-minute collision guard — the DB unique index also covers it, but we
+    # check first so we skip cleanly instead of rolling back a half-built row.
+    same_minute = next((t for t in todays
+                        if t.direction == sig.direction
+                        and (t.signal_minute or -1) == sig.signal_minute), None)
+    if same_minute is not None:
+        _record_skip(db, user_id, source, index, sig.direction, day, sig.signal_minute,
+                     sig.signal_score, "DUPLICATE",
+                     f"same signal minute as #{same_minute.id}",
                      run_id=run_id)
         return {"index": index, "action": "duplicate", "closed": [t.id for t in closed_now]}
 

@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { api } from '../../api';
 import { fmtInt, fmtNum, fmtPct, fmtQty, isNum, Section, Tip, Empty } from './ui';
+import KalKaSetup from './KalKaSetup';
 
 /**
  * OI X-Ray 2.0 — presentation-grade read of the SAME live snapshot the original X-Ray
@@ -1929,6 +1930,7 @@ export default function XRay2({ snap }) {
           <Btn id="patterns" lbl="Patterns" Icon={Search} />
           <Btn id="footprint" lbl="Footprint" Icon={Fingerprint} />
           <Btn id="replay" lbl="Replay" Icon={PlayCircle} />
+          <Btn id="kal-ka" lbl="Kal Ka Setup" Icon={Compass} />
         </div>
       </div>
 
@@ -1963,6 +1965,7 @@ export default function XRay2({ snap }) {
           {plus === 'patterns' && <PatternScanner indexKey={indexKey} />}
           {plus === 'footprint' && <Footprint indexKey={indexKey} />}
           {plus === 'replay' && <Replay indexKey={indexKey} />}
+          {plus === 'kal-ka' && <KalKaSetup indexKey={indexKey} />}
         </div>
       )}
     </div>
