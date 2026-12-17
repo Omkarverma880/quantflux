@@ -697,6 +697,10 @@ export const api = {
   gsoSessions: (p = {}) => request(`/index-strategy/gap-score-orb/sessions?${new URLSearchParams(p || {})}`),
   gsoTrades: (p = {}) => request(`/index-strategy/gap-score-orb/trades?${new URLSearchParams(p || {})}`),
   gsoSquareoff: (tradeId) => request(`/index-strategy/gap-score-orb/trade/${tradeId}/squareoff`, { method: 'POST' }),
+  gsoBacktest: (body) => request('/index-strategy/gap-score-orb/backtest', {
+    method: 'POST', body: JSON.stringify(body || {}),
+  }),
+  gsoBacktestJob: (jobId) => request(`/index-strategy/gap-score-orb/backtest/${jobId}`),
 
   // Anchored VWAP (Yesterday 1PM) — index strategy with full backtest.
   anchoredVwapMeta: () => request('/index-strategy/anchored-vwap/meta'),

@@ -174,6 +174,8 @@ export default function GapScoreORB() {
 
       <SessionsTable sessions={sessions} />
 
+      <BacktestPanel />
+
       <ClosingNote />
 
       {configOpen && draftCfg && (
@@ -682,6 +684,301 @@ function Row({ label, hint, children }) {
       <span className="text-[10px] uppercase tracking-wider text-gray-500" title={hint || ''}>{label}</span>
       {children}
     </label>
+  );
+}
+
+/* ─────────────────────────────────────────────────────────────────────── */
+/*                                Backtest                                  */
+/* ─────────────────────────────────────────────────────────────────────── */
+
+function BacktestPanel() {
+  const toast = useToast();
+  const [start, setStart] = useState(() => {
+    const d = new Date(); d.setMonth(d.getMonth() - 3);
+    return d.toISOString().slice(0, 10);
+  });
+  const [end, setEnd] = useState(() => new Date().toISOString().slice(0, 10));
+  const [selectedIndices, setSelectedIndices] = useState(['NIFTY', 'SENSEX']);
+  const [product, setProduct] = useState('option');
+  const [itmPoints, setItmPoints] = useState(0);
+  const [lots, setLots] = useState(1);
+  const [flatPolicy, setFlatPolicy] = useState('skip');
+  const [costPerUnit, setCostPerUnit] = useState(3.0);
+  const [running, setRunning] = useState(false);
+  const [result, setResult] = useState(null);
+
+  const run = useCallback(async () => {
+    setRunning(true); setResult(null);
+    try {
+      const per_index = {};
+      for (const ix of selectedIndices) {
+        per_index[ix] = { product, itm_points: itmPoints, lots, flat_gap_policy: flatPolicy };
+      }
+      const r = await api.gsoBacktest({
+        start, end,
+        indices: selectedIndices,
+        per_index,
+        cost_per_unit_inr: costPerUnit,
+      });
+      if (r?.status === 'error') { toast.error(r.message || 'backtest failed'); return; }
+      setResult(r?.result || null);
+      toast.success(`Backtest done · ${r?.result?.summary?.trades || 0} trades`);
+    } catch (e) {
+      toast.error(String(e?.message || e));
+    } finally { setRunning(false); }
+  }, [start, end, selectedIndices, product, itmPoints, lots, flatPolicy, costPerUnit, toast]);
+
+  const toggleIndex = (ix) => {
+    setSelectedIndices((prev) => prev.includes(ix)
+      ? prev.filter((x) => x !== ix)
+      : [...prev, ix]);
+  };
+
+  const downloadCSV = () => {
+    if (!result?.trades?.length) return;
+    const cols = ['trading_date','index','direction','product','lots','qty','tradingsymbol','strike','expiry',
+                  'orh','orl','gap_regime','score_close','breakout_minute','breakout_spot',
+                  'entry_minute','entry_spot','exit_minute','exit_spot',
+                  'entry_leg_price','exit_leg_price',
+                  'gross_spot_points','gross_leg_pts','gross_pnl_inr','charges_inr','net_pnl_inr','result','leg_source'];
+    const esc = (v) => {
+      if (v == null) return '';
+      const s = String(v);
+      return /[,"\n]/.test(s) ? `"${s.replace(/"/g,'""')}"` : s;
+    };
+    const lines = [cols.join(',')];
+    for (const r of result.trades) lines.push(cols.map(c => esc(r[c])).join(','));
+    const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url; a.download = `gso-backtest-${start}-to-${end}.csv`; a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const s = result?.summary;
+
+  return (
+    <div className="card !p-3 space-y-3">
+      <div className="flex items-center gap-2 flex-wrap">
+        <Play className="w-3.5 h-3.5 text-brand-300" />
+        <span className="text-[12px] font-bold text-white">Backtest — replay the engine over history</span>
+        <span className="text-[10px] text-gray-500">
+          uses market_store spot bars (and options for premium P&L); no look-ahead
+        </span>
+      </div>
+
+      {/* controls */}
+      <div className="grid gap-2 md:grid-cols-4 text-[11px]">
+        <label className="flex flex-col gap-0.5">
+          <span className="text-[9.5px] uppercase tracking-wider text-gray-500">Start date</span>
+          <input type="date" value={start} onChange={(e) => setStart(e.target.value)}
+                 className="bg-surface-1 border border-surface-3 rounded px-2 py-1 mono text-gray-200" />
+        </label>
+        <label className="flex flex-col gap-0.5">
+          <span className="text-[9.5px] uppercase tracking-wider text-gray-500">End date</span>
+          <input type="date" value={end} onChange={(e) => setEnd(e.target.value)}
+                 className="bg-surface-1 border border-surface-3 rounded px-2 py-1 mono text-gray-200" />
+        </label>
+        <div className="flex flex-col gap-0.5">
+          <span className="text-[9.5px] uppercase tracking-wider text-gray-500">Indices</span>
+          <div className="flex gap-1 flex-wrap">
+            {INDICES.map((ix) => (
+              <button key={ix} onClick={() => toggleIndex(ix)}
+                      className={`px-2 py-1 rounded border text-[10.5px] ${selectedIndices.includes(ix)
+                        ? 'bg-brand-500/20 text-brand-200 border-brand-500/60'
+                        : 'bg-surface-1 text-gray-500 border-surface-3'}`}>
+                {ix}
+              </button>
+            ))}
+          </div>
+        </div>
+        <label className="flex flex-col gap-0.5">
+          <span className="text-[9.5px] uppercase tracking-wider text-gray-500">Product</span>
+          <select value={product} onChange={(e) => setProduct(e.target.value)}
+                  className="bg-surface-1 border border-surface-3 rounded px-2 py-1 text-gray-200">
+            <option value="option">Option (CE/PE)</option>
+            <option value="future">Future (spot proxy)</option>
+          </select>
+        </label>
+      </div>
+
+      <div className="grid gap-2 md:grid-cols-4 text-[11px]">
+        {product === 'option' && (
+          <label className="flex flex-col gap-0.5">
+            <span className="text-[9.5px] uppercase tracking-wider text-gray-500">ITM pts (from ATM)</span>
+            <input type="number" min={0} max={300} step={50} value={itmPoints}
+                   onChange={(e) => setItmPoints(Number(e.target.value))}
+                   className="bg-surface-1 border border-surface-3 rounded px-2 py-1 mono text-gray-200" />
+          </label>
+        )}
+        <label className="flex flex-col gap-0.5">
+          <span className="text-[9.5px] uppercase tracking-wider text-gray-500">Lots</span>
+          <input type="number" min={1} max={50} value={lots}
+                 onChange={(e) => setLots(Number(e.target.value))}
+                 className="bg-surface-1 border border-surface-3 rounded px-2 py-1 mono text-gray-200" />
+        </label>
+        <label className="flex flex-col gap-0.5">
+          <span className="text-[9.5px] uppercase tracking-wider text-gray-500">Flat gap</span>
+          <select value={flatPolicy} onChange={(e) => setFlatPolicy(e.target.value)}
+                  className="bg-surface-1 border border-surface-3 rounded px-2 py-1 text-gray-200">
+            <option value="skip">skip (per spec)</option>
+            <option value="trade">trade anyway</option>
+          </select>
+        </label>
+        <label className="flex flex-col gap-0.5">
+          <span className="text-[9.5px] uppercase tracking-wider text-gray-500">Cost per unit (₹)</span>
+          <input type="number" min={0} step={0.5} value={costPerUnit}
+                 onChange={(e) => setCostPerUnit(Number(e.target.value))}
+                 className="bg-surface-1 border border-surface-3 rounded px-2 py-1 mono text-gray-200" />
+        </label>
+      </div>
+
+      <div className="flex items-center gap-2">
+        <button onClick={run} disabled={running || !selectedIndices.length}
+                className="btn-primary !py-1.5 !px-4 text-[11.5px]">
+          {running ? <><Loader2 className="w-3.5 h-3.5 inline mr-1 animate-spin" />Running…</>
+                   : <><Play className="w-3.5 h-3.5 inline mr-1" />Run backtest</>}
+        </button>
+        {result && (
+          <button onClick={downloadCSV} className="btn-secondary !py-1.5 !px-3 text-[11px]">
+            <Download className="w-3 h-3 inline mr-1" />CSV
+          </button>
+        )}
+      </div>
+
+      {/* results */}
+      {s && (
+        <>
+          <div className="grid gap-2 md:grid-cols-6 pt-2 border-t border-surface-3">
+            <KPI label="Trades" value={s.trades} />
+            <KPI label="Wins" value={s.wins} tone="emerald" />
+            <KPI label="Losses" value={s.losses} tone="red" />
+            <KPI label="Win rate" value={`${s.win_rate_pct}%`}
+                 tone={s.win_rate_pct >= 60 ? 'emerald' : s.win_rate_pct <= 40 ? 'red' : 'amber'} />
+            <KPI label="Net ₹"
+                 value={fmtInr(s.net_pnl_inr)}
+                 tone={s.net_pnl_inr > 0 ? 'emerald' : s.net_pnl_inr < 0 ? 'red' : 'gray'} />
+            <KPI label="Profit factor"
+                 value={s.profit_factor == null ? '—' : (isFinite(s.profit_factor) ? s.profit_factor : '∞')} />
+          </div>
+
+          <div className="grid gap-2 md:grid-cols-4 text-[10.5px]">
+            <KPI label="Spot pts" value={`${s.gross_spot_points >= 0 ? '+' : ''}${fmt(s.gross_spot_points, 1)}`}
+                 tone={s.gross_spot_points > 0 ? 'emerald' : s.gross_spot_points < 0 ? 'red' : 'gray'} />
+            <KPI label="Gross ₹" value={fmtInr(s.gross_pnl_inr)} />
+            <KPI label="Charges ₹" value={fmtInr(s.charges_inr)} tone="gray" />
+            <KPI label="Sessions" value={s.sessions} />
+          </div>
+
+          {/* per-index */}
+          {s.per_index && Object.keys(s.per_index).length > 0 && (
+            <div className="rounded border border-surface-3 bg-surface-2/30 p-2">
+              <div className="text-[10px] uppercase tracking-wider text-gray-500 mb-1">Per index</div>
+              <div className="grid gap-1 text-[11px]">
+                {Object.entries(s.per_index).map(([ix, r]) => (
+                  <div key={ix} className="flex items-center gap-3">
+                    <span className="mono font-bold text-gray-200 w-20">{ix}</span>
+                    <span className="text-gray-400">{r.trades} trades</span>
+                    <span className="text-emerald-300">{r.wins} W</span>
+                    <span className="text-red-300">{r.losses} L</span>
+                    <span className="text-gray-400">{r.win_rate_pct}%</span>
+                    <span className={`mono ml-auto ${r.spot_pts > 0 ? 'text-emerald-300' : r.spot_pts < 0 ? 'text-red-300' : 'text-gray-400'}`}>
+                      {r.spot_pts >= 0 ? '+' : ''}{r.spot_pts} pts
+                    </span>
+                    <span className={`mono w-24 text-right font-bold ${r.net_inr > 0 ? 'text-emerald-300' : r.net_inr < 0 ? 'text-red-300' : 'text-gray-400'}`}>
+                      {fmtInr(r.net_inr)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* outcome breakdown */}
+          {s.sessions_by_outcome && (
+            <div className="flex flex-wrap gap-1">
+              {Object.entries(s.sessions_by_outcome).sort().map(([k, v]) => (
+                <Pill key={k} cls={STATE_COLOR[k] || 'bg-surface-3 text-gray-400'}>
+                  {k.replace(/_/g, ' ')} · {v}
+                </Pill>
+              ))}
+            </div>
+          )}
+
+          {/* trade rows */}
+          {result.trades?.length > 0 && (
+            <div className="overflow-x-auto max-h-96 overflow-y-auto">
+              <table className="w-full text-[10.5px]">
+                <thead className="text-[9.5px] uppercase tracking-wider text-gray-500 sticky top-0 bg-surface-1">
+                  <tr className="border-b border-surface-3">
+                    <th className="text-left px-1.5 py-1">Date</th>
+                    <th className="text-left px-1.5 py-1">Idx</th>
+                    <th className="text-left px-1.5 py-1">Dir</th>
+                    <th className="text-left px-1.5 py-1">Sym</th>
+                    <th className="text-right px-1.5 py-1">Break @</th>
+                    <th className="text-right px-1.5 py-1">Entry/Exit (leg)</th>
+                    <th className="text-right px-1.5 py-1">Spot pts</th>
+                    <th className="text-right px-1.5 py-1">Net ₹</th>
+                    <th className="text-left px-1.5 py-1">Result</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {result.trades.map((t, i) => (
+                    <tr key={i} className="border-b border-surface-3/50">
+                      <td className="mono text-gray-400 px-1.5 py-0.5">{t.trading_date}</td>
+                      <td className="mono text-gray-300 px-1.5 py-0.5">{t.index}</td>
+                      <td className={`mono px-1.5 py-0.5 ${t.direction === 'CE' ? 'text-emerald-300' : 'text-red-300'}`}>{t.direction}</td>
+                      <td className="mono text-gray-300 px-1.5 py-0.5 truncate max-w-[180px]" title={t.tradingsymbol || ''}>
+                        {t.tradingsymbol || `${t.index}-FUT`}
+                      </td>
+                      <td className="mono text-right text-amber-300/80 px-1.5 py-0.5">
+                        {hhmm(t.breakout_minute)} {fmt(t.breakout_spot, 1)}
+                      </td>
+                      <td className="mono text-right text-gray-300 px-1.5 py-0.5">
+                        {t.entry_leg_price != null ? `${fmt(t.entry_leg_price, 2)} → ${fmt(t.exit_leg_price, 2)}` : '—'}
+                      </td>
+                      <td className={`mono text-right px-1.5 py-0.5 ${(t.gross_spot_points || 0) > 0 ? 'text-emerald-300' : (t.gross_spot_points || 0) < 0 ? 'text-red-300' : 'text-gray-500'}`}>
+                        {t.gross_spot_points != null ? ((t.gross_spot_points > 0 ? '+' : '') + fmt(t.gross_spot_points, 1)) : '—'}
+                      </td>
+                      <td className={`mono text-right px-1.5 py-0.5 font-bold ${(t.net_pnl_inr || 0) > 0 ? 'text-emerald-300' : (t.net_pnl_inr || 0) < 0 ? 'text-red-300' : 'text-gray-500'}`}>
+                        {t.net_pnl_inr != null ? fmtInr(t.net_pnl_inr) : '—'}
+                      </td>
+                      <td className="px-1.5 py-0.5">
+                        <Pill cls={t.result === 'WIN' ? 'bg-emerald-500/15 text-emerald-300'
+                               : t.result === 'LOSS' ? 'bg-red-500/15 text-red-300'
+                               : 'bg-surface-3 text-gray-400'}>
+                          {t.result}
+                        </Pill>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          <div className="text-[10px] text-gray-500 leading-snug">
+            Backtest limitations: no bid-ask spread, no latency, no RMS rejections. Spot points are the audit column; the
+            actual P&L is the option leg (or spot-proxy for futures). "leg_source = market_store" means the option's premium
+            came from parquet history; "unavailable" means no option row for that day — the spot result still shows.
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+function KPI({ label, value, tone }) {
+  const cls = tone === 'emerald' ? 'text-emerald-300'
+            : tone === 'red' ? 'text-red-300'
+            : tone === 'amber' ? 'text-amber-300'
+            : tone === 'gray' ? 'text-gray-400'
+            : 'text-white';
+  return (
+    <div className="rounded border border-surface-3 bg-surface-2/40 px-2.5 py-2">
+      <div className="text-[9.5px] uppercase tracking-wider text-gray-500">{label}</div>
+      <div className={`text-[14px] font-black mono ${cls}`}>{value}</div>
+    </div>
   );
 }
 

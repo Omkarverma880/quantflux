@@ -30,6 +30,7 @@ from core.database import get_db
 from core.logger import get_logger
 from research.gap_score_orb import config as CFG
 from research.gap_score_orb import engine as E
+from research.gap_score_orb import backtest as BT
 from research.gap_score_orb import models as _gso_models  # noqa: F401 — table registration
 
 router = APIRouter()
@@ -194,3 +195,41 @@ def manual_sqoff(trade_id: int, db: Session = Depends(get_db),
                  user_id: int = Depends(login_required)):
     broker = _broker(db, user_id)
     return E.ENGINE.manual_squareoff(db, user_id, broker, trade_id)
+
+
+# ── backtest ────────────────────────────────────────────────────────────
+
+class BacktestReq(BaseModel):
+    start: str
+    end: str
+    indices: list[str] = []
+    per_index: dict = {}
+    entry_cutoff_min: int = 14 * 60 + 50
+    squareoff_min: int = 15 * 60 + 15
+    cost_per_unit_inr: float = 3.0
+    async_job: bool = False      # True = background job + poll; False = synchronous
+
+
+@router.post("/backtest")
+@safe("backtest")
+def backtest(req: BacktestReq, user_id: int = Depends(login_required)):
+    body = {"start": req.start, "end": req.end,
+            "indices": req.indices or ["NIFTY", "SENSEX"],
+            "per_index": req.per_index or {},
+            "entry_cutoff_min": req.entry_cutoff_min,
+            "squareoff_min": req.squareoff_min,
+            "cost_per_unit_inr": req.cost_per_unit_inr}
+    if req.async_job:
+        job_id = BT.start_job(user_id, body)
+        return {"status": "ok", "job_id": job_id, "async": True}
+    result = BT.run(body)
+    return {"status": "ok", "result": result, "async": False}
+
+
+@router.get("/backtest/{job_id}")
+@safe("backtest-job")
+def backtest_job(job_id: str, user_id: int = Depends(login_required)):
+    j = BT.get_job(job_id, user_id)
+    if j is None:
+        raise ValueError("no such backtest")
+    return {"status": "ok", "job": j}

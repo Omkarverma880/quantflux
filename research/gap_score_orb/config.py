@@ -131,7 +131,7 @@ def _clean(raw: dict) -> dict:
 def load(db, user_id: int) -> dict:
     row = (db.query(StrategyConfig)
              .filter(StrategyConfig.user_id == user_id,
-                     StrategyConfig.name == CONFIG_NAME).first())
+                     StrategyConfig.strategy_name == CONFIG_NAME).first())
     data = (row.config or {}) if row else {}
     return _clean(data)
 
@@ -152,9 +152,9 @@ def save(db, user_id: int, updates: dict) -> dict:
     clean = _clean(updates)
     row = (db.query(StrategyConfig)
              .filter(StrategyConfig.user_id == user_id,
-                     StrategyConfig.name == CONFIG_NAME).first())
+                     StrategyConfig.strategy_name == CONFIG_NAME).first())
     if row is None:
-        row = StrategyConfig(user_id=user_id, name=CONFIG_NAME, config=clean)
+        row = StrategyConfig(user_id=user_id, strategy_name=CONFIG_NAME, config=clean)
         db.add(row)
     else:
         row.config = clean
