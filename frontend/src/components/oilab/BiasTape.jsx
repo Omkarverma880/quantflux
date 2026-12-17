@@ -101,6 +101,7 @@ export default function BiasTape({ index = 'NIFTY', active = false }) {
 
   return (
     <div className="space-y-4">
+      <BulkExport currentIndex={index} sessions={sessions} />
       <Section
         title={`Bias tape — ${index}`}
         tip="The 'who is in control' score from the OI X-Ray, stored once a minute. It is read from the X-Ray's own reading, not recomputed, so the tape and the screen can never disagree."
@@ -274,4 +275,192 @@ export default function BiasTape({ index = 'NIFTY', active = false }) {
       </div>
     </div>
   );
+}
+
+/* ─────────────────────────────────────────────────────────────────────── */
+/*          Bulk export — all-days download + multi-day selection           */
+/* ─────────────────────────────────────────────────────────────────────── */
+
+const ALL_INDICES = ['NIFTY', 'SENSEX', 'BANKNIFTY'];
+
+function BulkExport({ currentIndex, sessions }) {
+  const [open, setOpen] = useState(false);
+  const [indices, setIndices] = useState(() => [currentIndex]);
+  const [mode, setMode] = useState('range');   // range | days
+  const [start, setStart] = useState(() => {
+    const d = new Date(); d.setMonth(d.getMonth() - 1);
+    return d.toISOString().slice(0, 10);
+  });
+  const [end, setEnd] = useState(() => new Date().toISOString().slice(0, 10));
+  const [selectedDays, setSelectedDays] = useState([]);
+  const [busy, setBusy] = useState(false);
+  const [lastResult, setLastResult] = useState(null);
+
+  const toggleIndex = (i) => setIndices((p) => p.includes(i) ? p.filter((x) => x !== i) : [...p, i]);
+  const toggleDay = (d) => setSelectedDays((p) => p.includes(d) ? p.filter((x) => x !== d) : [...p, d]);
+
+  const runExport = async (body, label) => {
+    setBusy(true);
+    try {
+      const r = await api.oiBiasExport(body);
+      if (r?.status === 'error') { alert(r.message || 'export failed'); return; }
+      const rows = r?.rows || [];
+      if (!rows.length) { alert('No scores found for that selection.'); return; }
+      downloadRowsAsCsv(rows, label);
+      setLastResult({ count: r.count, days: r.date_range?.days, indices: r.indices,
+                      start: r.date_range?.start, end: r.date_range?.end });
+    } catch (e) {
+      alert(String(e?.message || e));
+    } finally { setBusy(false); }
+  };
+
+  const downloadAll = () => runExport({ indices }, `bias-tape-ALL-${indices.join('-')}`);
+  const downloadRange = () => runExport({ indices, start, end }, `bias-tape-${start}_to_${end}-${indices.join('-')}`);
+  const downloadDays = () => runExport({ indices, dates: selectedDays }, `bias-tape-${selectedDays.length}days-${indices.join('-')}`);
+
+  return (
+    <div className="card !p-3 border border-brand-500/20 bg-brand-500/[0.03]">
+      <div className="flex items-center gap-2 flex-wrap">
+        <Download className="w-3.5 h-3.5 text-brand-300" />
+        <span className="text-[12px] font-bold text-white">Bias Tape · export history</span>
+        <span className="text-[10px] text-gray-500">
+          raw OIBiasTick rows — every minute of every day you have, across any index
+        </span>
+        <button onClick={() => setOpen((v) => !v)}
+                className="ml-auto btn-secondary !py-0.5 !px-2 text-[10.5px]">
+          {open ? 'collapse' : 'open export panel'}
+        </button>
+      </div>
+
+      {open && (
+        <div className="mt-3 space-y-2 text-[11px]">
+          {/* Index multi-select */}
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className="text-[9.5px] uppercase tracking-wider text-gray-500 w-20">Indices</span>
+            {ALL_INDICES.map((i) => (
+              <button key={i} onClick={() => toggleIndex(i)}
+                      className={`px-2 py-0.5 rounded border text-[10.5px] ${indices.includes(i)
+                        ? 'bg-brand-500/20 text-brand-200 border-brand-500/60'
+                        : 'bg-surface-1 text-gray-500 border-surface-3'}`}>
+                {i}
+              </button>
+            ))}
+          </div>
+
+          {/* Mode toggle */}
+          <div className="flex items-center gap-2">
+            <span className="text-[9.5px] uppercase tracking-wider text-gray-500 w-20">Range by</span>
+            {[['range','date range'], ['days','pick specific days']].map(([k,l]) => (
+              <button key={k} onClick={() => setMode(k)}
+                      className={`px-2 py-0.5 rounded border text-[10.5px] ${mode === k
+                        ? 'bg-brand-500/20 text-brand-200 border-brand-500/60'
+                        : 'bg-surface-1 text-gray-500 border-surface-3'}`}>
+                {l}
+              </button>
+            ))}
+          </div>
+
+          {/* Range mode */}
+          {mode === 'range' && (
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="text-[9.5px] uppercase tracking-wider text-gray-500 w-20">Range</span>
+              <input type="date" value={start} onChange={(e) => setStart(e.target.value)}
+                     className="bg-surface-1 border border-surface-3 rounded px-2 py-0.5 mono text-gray-200" />
+              <span className="text-gray-500">→</span>
+              <input type="date" value={end} onChange={(e) => setEnd(e.target.value)}
+                     className="bg-surface-1 border border-surface-3 rounded px-2 py-0.5 mono text-gray-200" />
+              <button onClick={downloadRange} disabled={busy || !indices.length}
+                      className="btn-secondary !py-0.5 !px-2 text-[10.5px]">
+                <Download className="w-3 h-3 inline mr-1" />download range
+              </button>
+            </div>
+          )}
+
+          {/* Pick-days mode */}
+          {mode === 'days' && (
+            <div className="space-y-1">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="text-[9.5px] uppercase tracking-wider text-gray-500 w-20">Pick days</span>
+                <span className="text-[10px] text-gray-500">
+                  {selectedDays.length} selected (from {currentIndex}'s recorded sessions)
+                </span>
+                <button onClick={() => setSelectedDays(sessions.map((s) => s.trading_date))}
+                        className="btn-secondary !py-0.5 !px-2 text-[10px]">select all</button>
+                <button onClick={() => setSelectedDays([])}
+                        className="btn-secondary !py-0.5 !px-2 text-[10px]">clear</button>
+                <button onClick={downloadDays} disabled={busy || !indices.length || !selectedDays.length}
+                        className="btn-secondary !py-0.5 !px-2 text-[10.5px] ml-auto">
+                  <Download className="w-3 h-3 inline mr-1" />download selected
+                </button>
+              </div>
+              <div className="max-h-40 overflow-y-auto border border-surface-3 rounded p-1 bg-surface-1">
+                <div className="grid grid-cols-5 gap-1">
+                  {sessions.map((s) => {
+                    const on = selectedDays.includes(s.trading_date);
+                    return (
+                      <label key={s.trading_date}
+                             className={`px-1.5 py-0.5 rounded cursor-pointer text-[10px] mono border ${on
+                               ? 'bg-brand-500/20 text-brand-200 border-brand-500/40'
+                               : 'bg-surface-2 text-gray-400 border-surface-3 hover:border-brand-500/30'}`}>
+                        <input type="checkbox" className="mr-1 accent-brand-500 w-2.5 h-2.5"
+                               checked={on} onChange={() => toggleDay(s.trading_date)} />
+                        {s.trading_date}
+                      </label>
+                    );
+                  })}
+                </div>
+                {sessions.length === 0 && (
+                  <div className="text-[10.5px] text-gray-500 italic p-2">
+                    No recorded sessions yet for {currentIndex}.
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Download ALL */}
+          <div className="pt-2 border-t border-surface-3 flex items-center gap-2 flex-wrap">
+            <button onClick={downloadAll} disabled={busy || !indices.length}
+                    className="btn-primary !py-1 !px-3 text-[11px]">
+              {busy ? <><Loader2 className="w-3 h-3 inline mr-1 animate-spin" />exporting…</>
+                    : <><Download className="w-3 h-3 inline mr-1" />download ALL history</>}
+            </button>
+            <span className="text-[10px] text-gray-500">
+              every minute of every recorded session, across the {indices.length} selected ind{indices.length === 1 ? 'ex' : 'ices'}
+            </span>
+            {lastResult && (
+              <span className="text-[10px] text-emerald-400/80 ml-auto">
+                ✓ last export: {lastResult.count} rows · {lastResult.days} days
+                {lastResult.start && ` · ${lastResult.start} → ${lastResult.end}`}
+              </span>
+            )}
+          </div>
+
+          <div className="text-[10px] text-gray-500 leading-snug pt-1">
+            These are the same rows the Gap + Score + ORB strategy's backtest reads for the 09:19 score.
+            Downloading them gives you an auditable copy of the exact tape the engine saw.
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function downloadRowsAsCsv(rows, label) {
+  const cols = ['trading_date', 'index', 'minute', 'time', 'score', 'label',
+                'spot', 'pcr_oi', 'max_pain', 'straddle', 'atm_iv'];
+  const esc = (v) => {
+    if (v == null) return '';
+    const s = String(v);
+    return /[,"\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  const lines = [cols.join(',')];
+  for (const r of rows) lines.push(cols.map((c) => esc(r[c])).join(','));
+  const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `${label || 'bias-tape'}-${new Date().toISOString().slice(0, 10)}.csv`;
+  a.click();
+  URL.revokeObjectURL(url);
 }

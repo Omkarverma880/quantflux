@@ -206,7 +206,7 @@ class BacktestReq(BaseModel):
     per_index: dict = {}
     entry_cutoff_min: int = 14 * 60 + 50
     squareoff_min: int = 15 * 60 + 15
-    cost_per_unit_inr: float = 3.0
+    cost_per_unit_inr: float = 1.5
     async_job: bool = False      # True = background job + poll; False = synchronous
 
 

@@ -90,6 +90,16 @@ class PurgeReq(BaseModel):
     before: str | None = None
 
 
+class BulkExportReq(BaseModel):
+    """Raw-rows export so backtests / downstream tools can replay the exact
+    tape the live engine used. No aggregation is done here — every stored
+    minute of every requested index between the dates is returned as-is."""
+    indices: list[str] | None = None        # default: all recorded indices
+    start: str | None = None                # ISO date; inclusive; None = earliest
+    end: str | None = None                  # ISO date; inclusive; None = today
+    dates: list[str] | None = None          # optional explicit date list — wins over start/end
+
+
 @router.get("/meta")
 @safe("meta")
 def meta(user_id: int = Depends(login_required), db: Session = Depends(get_db)):
@@ -144,3 +154,73 @@ def purge(req: PurgeReq, user_id: int = Depends(login_required),
     if req.before:
         date.fromisoformat(req.before)
     return {"status": "ok", **TAPE.purge(db, idx, req.before)}
+
+
+@router.post("/export")
+@safe("export")
+def export(req: BulkExportReq, user_id: int = Depends(login_required),
+           db: Session = Depends(get_db)):
+    """Raw-rows export of OIBiasTick.
+
+    Response: ``{"status":"ok", "rows":[{index, trading_date, minute, time,
+    score, label, spot, pcr_oi, max_pain, straddle, atm_iv}, …],
+    "count":N, "indices":[...], "date_range":{start,end}}``
+
+    Used by the Gap+Score+ORB backtest to replay the exact scores the live
+    engine recorded, and by the user to download the tape for external
+    analysis. Nothing in the OI Lab itself is changed by this route.
+    """
+    from core.models import OIBiasTick
+    from datetime import datetime as _dt
+
+    indices: list[str] = []
+    if req.indices:
+        for v in req.indices:
+            k = (v or "").upper()
+            if k in IX.INDICES:
+                indices.append(k)
+    if not indices:
+        indices = list(TAPE.DEFAULT_INDICES)
+
+    q = db.query(OIBiasTick).filter(OIBiasTick.index_key.in_(indices))
+
+    if req.dates:
+        explicit = []
+        for d in req.dates:
+            try:
+                explicit.append(_dt.fromisoformat(d).date())
+            except Exception:
+                continue
+        if explicit:
+            q = q.filter(OIBiasTick.trading_date.in_(explicit))
+    else:
+        if req.start:
+            q = q.filter(OIBiasTick.trading_date >= _dt.fromisoformat(req.start).date())
+        if req.end:
+            q = q.filter(OIBiasTick.trading_date <= _dt.fromisoformat(req.end).date())
+
+    rows_out = []
+    seen_dates = set()
+    for r in q.order_by(OIBiasTick.trading_date.asc(),
+                        OIBiasTick.index_key.asc(),
+                        OIBiasTick.minute.asc()).all():
+        seen_dates.add(r.trading_date)
+        rows_out.append({
+            "index": r.index_key,
+            "trading_date": r.trading_date.isoformat(),
+            "minute": int(r.minute),
+            "time": f"{int(r.minute)//60:02d}:{int(r.minute)%60:02d}",
+            "score": float(r.score) if r.score is not None else None,
+            "label": getattr(r, "label", None),
+            "spot": float(r.spot) if r.spot is not None else None,
+            "pcr_oi": float(r.pcr_oi) if getattr(r, "pcr_oi", None) is not None else None,
+            "max_pain": float(r.max_pain) if getattr(r, "max_pain", None) is not None else None,
+            "straddle": float(r.straddle) if getattr(r, "straddle", None) is not None else None,
+            "atm_iv": float(r.atm_iv) if getattr(r, "atm_iv", None) is not None else None,
+        })
+    return {"status": "ok", "count": len(rows_out),
+            "indices": indices, "rows": rows_out,
+            "date_range": {
+                "start": min(seen_dates).isoformat() if seen_dates else None,
+                "end":   max(seen_dates).isoformat() if seen_dates else None,
+                "days":  len(seen_dates)}}

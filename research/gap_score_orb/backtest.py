@@ -52,12 +52,18 @@ ENTRY_START_MIN   = 9 * 60 + 20
 DEFAULT_ENTRY_CUTOFF_MIN = 14 * 60 + 50
 DEFAULT_SQOFF_MIN        = 15 * 60 + 15
 
-# Rough all-in one-way cost per unit (STT+brokerage+stamp+slippage, in INR).
-# Keeps the number pessimistic so the backtest doesn't overstate PnL.
-DEFAULT_COST_PER_UNIT_INR = 3.0
+# All-in round-trip cost per unit (STT+brokerage+stamp+slippage, in INR).
+# Applied once per trade; user can set to 0 for a "clean" theoretical result.
+DEFAULT_COST_PER_UNIT_INR = 1.5
 
-# Lot sizes — fallback only when we can't read it from options rows.
+# Lot sizes — current Indian F&O contract specs. Options parquet rarely
+# carries lot size, so we fall back to these. User can override per-call.
 FALLBACK_LOT_SIZE = {"NIFTY": 75, "SENSEX": 20, "BANKNIFTY": 35}
+
+# Strict score minute per spec §4. The bias tape writes one row per minute,
+# so 09:19 should always exist on a day the tape was alive. A missing row
+# means the tape was down for that minute — treat as INVALID_SCORE.
+SCORE_STRICT_MIN = 9 * 60 + 19
 
 
 # ── jobs registry (in-process) ─────────────────────────────────────────
@@ -239,18 +245,23 @@ def _walk_day(db, index: str, day: date, ix_cfg: dict,
         sess["outcome"] = "SKIP_NEUTRAL_SCORE"
         return sess, None
 
-    # 6) walk 09:20..entry_cutoff for a strict break
+    # 6) walk 09:20..entry_cutoff for a strict break.
+    # Spec §6: "First post-09:19 spot OBSERVATION strictly greater than ORH"
+    # For a 1-min bar, the "observation" that touches above ORH is the bar's
+    # HIGH (for LONG) or LOW (for SHORT) — not just the close. Using close
+    # loses every breakout where price spiked above/below the OR within a
+    # bar but settled back. We record the trigger level, not the full bar.
     orh, orl, direction = sess["orh"], sess["orl"], sess["direction"]
     breakout = None
     for m in range(ENTRY_START_MIN, entry_cutoff + 1):
         b = bars_by_min.get(m)
         if b is None:
             continue
-        spot = float(b["close"])
-        if direction == "CE" and spot > orh:
-            breakout = {"minute": m, "spot": spot}; break
-        if direction == "PE" and spot < orl:
-            breakout = {"minute": m, "spot": spot}; break
+        if direction == "CE" and float(b["high"]) > orh:
+            # trigger spot = ORH + a hair (bar touched above it)
+            breakout = {"minute": m, "spot": float(b["high"])}; break
+        if direction == "PE" and float(b["low"]) < orl:
+            breakout = {"minute": m, "spot": float(b["low"])}; break
     if breakout is None:
         sess["outcome"] = "NO_BREAKOUT"; sess["state"] = "NO_BREAKOUT"
         return sess, None
@@ -369,14 +380,19 @@ def _prev_session_close(index: str, today: date,
 
 
 def _score_at(db, index: str, day: date, target_min: int) -> Optional[float]:
-    """Return the OIBiasTick score for a specific minute, or the latest row
-    at or before it if the exact minute is missing."""
+    """STRICT: return the OIBiasTick score for exactly ``target_min``.
+
+    Per spec §4: "A missing, stale or invalid 09:19 score must result in
+    NO_TRADE_INVALID_SCORE. Do not infer direction from the label field or
+    later score values." The earlier loose "any row <= target_min" lookup
+    was wrong — it would pick up e.g. a 09:17 row on a day where 09:19 was
+    missing, producing a trade the spec forbids.
+    """
     row = (db.query(OIBiasTick)
              .filter(OIBiasTick.index_key == index,
                      OIBiasTick.trading_date == day,
-                     OIBiasTick.minute <= target_min,
-                     OIBiasTick.score.isnot(None))
-             .order_by(OIBiasTick.minute.desc()).first())
+                     OIBiasTick.minute == target_min,
+                     OIBiasTick.score.isnot(None)).first())
     return float(row.score) if row is not None else None
 
 

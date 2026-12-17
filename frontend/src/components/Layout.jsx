@@ -86,7 +86,6 @@ const NAV = [
       { to: '/index-strategy/price-action', label: '9. Price Action Signals' },
       { to: '/index-strategy/calendar-ratio', label: '10. Calendar Ratio Spread' },
       { to: '/index-strategy/ema-breakout', label: '11. 20 EMA Breakout' },
-      { to: '/index-strategy/gap-score-orb', label: '12. Gap + Score + ORB' },
     ],
   },
   { to: '/portfolio', icon: Briefcase, label: 'Portfolio' },

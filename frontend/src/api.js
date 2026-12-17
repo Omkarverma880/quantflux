@@ -643,6 +643,9 @@ export const api = {
   oiBiasSeries: (index, day, timeframe) => request(`/index-strategy/oi-lab/bias-tape/series?index=${encodeURIComponent(index || 'NIFTY')}`
     + `${day ? `&day=${encodeURIComponent(day)}` : ''}&timeframe=${Number(timeframe) || 1}`),
   oiBiasRecord: (index) => request(`/index-strategy/oi-lab/bias-tape/record?index=${encodeURIComponent(index || 'NIFTY')}`, { method: 'POST' }),
+  oiBiasExport: (body) => request('/index-strategy/oi-lab/bias-tape/export', {
+    method: 'POST', body: JSON.stringify(body || {}),
+  }),
 
   // ── Scalper (OI Lab → Scalper): score-based intraday paper/backtest engine.
   // Fully isolated — reads the OI Lab bias tape, writes to its own scalper_trade table.

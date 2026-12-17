@@ -13,6 +13,7 @@ import SignalDesk from '../../components/oilab/SignalDesk';
 import PaperPanel from '../../components/oilab/PaperPanel';
 import Scalper from '../../components/oilab/Scalper';
 import XRay2 from '../../components/oilab/XRay2';
+import GapScoreORB from '../../components/oilab/GapScoreORB';
 import Guide from '../../components/oilab/Guide';
 
 /**
@@ -31,6 +32,7 @@ const TABS = [
   ['biastape', 'Bias Tape', Activity],
   ['autotrade', 'Auto Trade', Bot],
   ['scalper', 'Scalper', Zap],
+  ['gso', 'Gap + Score + ORB', Zap],
   ['guide', 'How to read', BookOpen],
 ];
 const REFRESH_MS = 20000;
@@ -230,6 +232,7 @@ export default function OILab() {
       {tab === 'biastape' && <BiasTape index={index} active={tab === 'biastape'} />}
       {tab === 'autotrade' && <AutoTrade active={tab === 'autotrade'} />}
       {tab === 'scalper' && <Scalper active={tab === 'scalper'} />}
+      {tab === 'gso' && <GapScoreORB />}
       {tab === 'paper' && <PaperPanel active={tab === 'paper'} />}
       {tab === 'guide' && <Guide />}
 

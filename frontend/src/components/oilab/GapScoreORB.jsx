@@ -10,15 +10,15 @@ import { useToast } from '../../ToastContext';
 /**
  * Gap + Score + 5-min ORB — spot-signal strategy with EOD exit.
  *
- * Standalone top-level page under Index Strategies — NOT inside OI Lab or
- * X-Ray 2.0. Three independent instances (NIFTY / SENSEX / BANKNIFTY) with
- * per-index paper/live mode, product (option/future), lots. Reads the
- * closed 09:19 OI-bias score for direction and waits for the index spot
- * to break the 09:15–09:19 opening range. One trade per index per day.
- * No SL, no target, no trailing. EOD square-off at 15:15.
+ * Top-level OI Lab tab (same pattern as Auto Trade and Scalper). Three
+ * independent instances (NIFTY / SENSEX / BANKNIFTY) with per-index
+ * paper/live mode, product (option/future), lots. Reads the closed 09:19
+ * OI-bias score for direction and waits for the index spot to break the
+ * 09:15–09:19 opening range. One trade per index per day. No SL, no
+ * target, no trailing. EOD square-off at 15:15.
  *
- * Nothing in OI Lab, Auto Trade, Scalper, Kal Ka Setup or Aaj Ka Setup is
- * touched by this page.
+ * Nothing else in OI Lab, X-Ray 2.0, Auto Trade, Scalper, Kal Ka Setup
+ * or Aaj Ka Setup is modified by this component.
  */
 
 const INDICES = ['NIFTY', 'SENSEX', 'BANKNIFTY'];
@@ -121,6 +121,7 @@ export default function GapScoreORB() {
   const downloadCSV = () => {
     if (!trades.length) return;
     const cols = ['trading_date','index','direction','mode','product','tradingsymbol','strike','expiry',
+                  'score_close','gap_regime','orh','orl',
                   'lots','qty','breakout_minute','breakout_spot','entry_fill_price','entry_spot','entry_at',
                   'exit_fill_price','exit_spot','exit_at','exit_reason','gross_spot_points',
                   'gross_leg_pts','gross_pnl_inr','net_pnl_inr','result','state'];
@@ -432,6 +433,7 @@ function HistoryTable({ trades, onDownload }) {
                 <th className="text-left px-1.5 py-1">Idx</th>
                 <th className="text-left px-1.5 py-1">Mode</th>
                 <th className="text-left px-1.5 py-1">Sym</th>
+                <th className="text-right px-1.5 py-1" title="09:19 OI-bias score at entry decision">Score@09:19</th>
                 <th className="text-right px-1.5 py-1">Qty</th>
                 <th className="text-right px-1.5 py-1">Entry</th>
                 <th className="text-right px-1.5 py-1">Exit</th>
@@ -451,6 +453,10 @@ function HistoryTable({ trades, onDownload }) {
                   <td className="mono text-gray-100 px-1.5 py-1">
                     <span className={t.direction === 'CE' ? 'text-emerald-300' : 'text-red-300'}>{t.direction}</span>
                     {' '}{t.tradingsymbol}
+                  </td>
+                  <td className={`mono text-right px-1.5 py-1 ${(t.score_close || 0) > 0 ? 'text-emerald-300' : (t.score_close || 0) < 0 ? 'text-red-300' : 'text-gray-400'}`}
+                      title="Bias tape score at 09:19 — the signal that chose this direction">
+                    {t.score_close != null ? ((t.score_close > 0 ? '+' : '') + fmt(t.score_close, 1)) : '—'}
                   </td>
                   <td className="mono text-right text-gray-300 px-1.5 py-1">{fmtInt(t.qty)}</td>
                   <td className="mono text-right text-gray-200 px-1.5 py-1">{fmt(t.entry_fill_price)}</td>
@@ -703,7 +709,7 @@ function BacktestPanel() {
   const [itmPoints, setItmPoints] = useState(0);
   const [lots, setLots] = useState(1);
   const [flatPolicy, setFlatPolicy] = useState('skip');
-  const [costPerUnit, setCostPerUnit] = useState(3.0);
+  const [costPerUnit, setCostPerUnit] = useState(1.5);
   const [running, setRunning] = useState(false);
   const [result, setResult] = useState(null);
 
@@ -905,6 +911,59 @@ function BacktestPanel() {
             </div>
           )}
 
+          {/* session audit — every day with its outcome + why */}
+          {result.sessions?.length > 0 && (
+            <details className="mt-2">
+              <summary className="cursor-pointer text-[10.5px] text-gray-400 hover:text-gray-200">
+                Session audit ({result.sessions.length} rows — includes skips/invalids with their reason)
+              </summary>
+              <div className="overflow-x-auto max-h-80 overflow-y-auto mt-1">
+                <table className="w-full text-[10.5px]">
+                  <thead className="text-[9.5px] uppercase tracking-wider text-gray-500 sticky top-0 bg-surface-1">
+                    <tr className="border-b border-surface-3">
+                      <th className="text-left px-1.5 py-1">Date</th>
+                      <th className="text-left px-1.5 py-1">Idx</th>
+                      <th className="text-left px-1.5 py-1">Outcome</th>
+                      <th className="text-right px-1.5 py-1">PrevCl</th>
+                      <th className="text-right px-1.5 py-1">Open</th>
+                      <th className="text-right px-1.5 py-1">Gap</th>
+                      <th className="text-right px-1.5 py-1">Score</th>
+                      <th className="text-right px-1.5 py-1">ORH</th>
+                      <th className="text-right px-1.5 py-1">ORL</th>
+                      <th className="text-left px-1.5 py-1">Note</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {result.sessions.map((r, i) => (
+                      <tr key={i} className="border-b border-surface-3/50">
+                        <td className="mono text-gray-400 px-1.5 py-0.5">{r.trading_date}</td>
+                        <td className="mono text-gray-300 px-1.5 py-0.5">{r.index}</td>
+                        <td className="px-1.5 py-0.5">
+                          <Pill cls={STATE_COLOR[r.outcome || r.state] || 'bg-surface-3 text-gray-400'}>
+                            {(r.outcome || r.state || '').replace(/_/g, ' ')}
+                          </Pill>
+                        </td>
+                        <td className="mono text-right text-gray-500 px-1.5 py-0.5">{fmt(r.prev_close, 1)}</td>
+                        <td className="mono text-right text-gray-500 px-1.5 py-0.5">{fmt(r.today_open, 1)}</td>
+                        <td className={`mono text-right px-1.5 py-0.5 ${(r.gap_points || 0) > 0 ? 'text-emerald-300/80' : (r.gap_points || 0) < 0 ? 'text-red-300/80' : 'text-gray-500'}`}>
+                          {r.gap_points != null ? ((r.gap_points > 0 ? '+' : '') + fmt(r.gap_points, 1)) : '—'}
+                        </td>
+                        <td className={`mono text-right px-1.5 py-0.5 ${(r.score_close || 0) > 0 ? 'text-emerald-300/80' : (r.score_close || 0) < 0 ? 'text-red-300/80' : 'text-gray-500'}`}>
+                          {r.score_close != null ? ((r.score_close > 0 ? '+' : '') + fmt(r.score_close, 1)) : '—'}
+                        </td>
+                        <td className="mono text-right text-emerald-300/70 px-1.5 py-0.5">{fmt(r.orh, 1)}</td>
+                        <td className="mono text-right text-red-300/70 px-1.5 py-0.5">{fmt(r.orl, 1)}</td>
+                        <td className="text-[10px] text-gray-500 px-1.5 py-0.5 max-w-[260px] truncate" title={r.note || ''}>
+                          {r.note || ''}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </details>
+          )}
+
           {/* trade rows */}
           {result.trades?.length > 0 && (
             <div className="overflow-x-auto max-h-96 overflow-y-auto">
@@ -914,6 +973,7 @@ function BacktestPanel() {
                     <th className="text-left px-1.5 py-1">Date</th>
                     <th className="text-left px-1.5 py-1">Idx</th>
                     <th className="text-left px-1.5 py-1">Dir</th>
+                    <th className="text-right px-1.5 py-1" title="Bias tape score at 09:19 — the direction-deciding value">Score@09:19</th>
                     <th className="text-left px-1.5 py-1">Sym</th>
                     <th className="text-right px-1.5 py-1">Break @</th>
                     <th className="text-right px-1.5 py-1">Entry/Exit (leg)</th>
@@ -928,6 +988,9 @@ function BacktestPanel() {
                       <td className="mono text-gray-400 px-1.5 py-0.5">{t.trading_date}</td>
                       <td className="mono text-gray-300 px-1.5 py-0.5">{t.index}</td>
                       <td className={`mono px-1.5 py-0.5 ${t.direction === 'CE' ? 'text-emerald-300' : 'text-red-300'}`}>{t.direction}</td>
+                      <td className={`mono text-right px-1.5 py-0.5 ${(t.score_close || 0) > 0 ? 'text-emerald-300' : (t.score_close || 0) < 0 ? 'text-red-300' : 'text-gray-500'}`}>
+                        {t.score_close != null ? ((t.score_close > 0 ? '+' : '') + fmt(t.score_close, 1)) : '—'}
+                      </td>
                       <td className="mono text-gray-300 px-1.5 py-0.5 truncate max-w-[180px]" title={t.tradingsymbol || ''}>
                         {t.tradingsymbol || `${t.index}-FUT`}
                       </td>
