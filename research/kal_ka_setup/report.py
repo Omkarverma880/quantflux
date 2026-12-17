@@ -297,17 +297,35 @@ def _fii_dii_safe() -> dict:
 
 
 def _extras_safe() -> dict:
+    """Prefer the live fetcher (Yahoo for USD-INR/Brent/VIX, NSE for P/E,
+    static for RBI repo). Fall back to a user-authored extras.json overlay
+    if present, so a locally pinned value can still override a live one.
+    No upload is required for the normal case."""
+    live: dict = {}
+    try:
+        from research.kal_ka_setup import extras_live as EL
+        live = EL.fetch() or {}
+    except Exception:
+        live = {}
+    overlay: dict = {}
     try:
         import json, os
         from config import settings
         p = os.path.join(settings.DATA_DIR, "kal_ka_setup", "extras.json")
         if os.path.exists(p):
             with open(p, "r", encoding="utf-8") as fh:
-                return json.load(fh)
+                overlay = json.load(fh) or {}
     except Exception:
-        pass
-    return {"pe_nifty": None, "usd_inr": None, "brent": None, "repo": None,
-            "note": "Create DATA_DIR/kal_ka_setup/extras.json with {pe_nifty, usd_inr, brent, repo}."}
+        overlay = {}
+    # overlay wins only when it has a concrete value for that key
+    merged = dict(live)
+    for k, v in overlay.items():
+        if v not in (None, "", "null"):
+            merged[k] = v
+    if not any(v for k, v in merged.items() if k != "_sources" and v not in (None, "", "null")):
+        merged["note"] = ("Live feeds all failed. Optionally create "
+                          "DATA_DIR/kal_ka_setup/extras.json to pin values.")
+    return merged
 
 
 # ── Section 05 — smart money / liquidity ───────────────────────────────
@@ -473,9 +491,25 @@ def section_historical(index: str, day: date, rule: Optional[dict] = None) -> di
 # ── Section 09 — risk radar ────────────────────────────────────────────
 
 def section_risk_radar() -> dict:
+    """Prefer the live ForexFactory feed; if it is unreachable, use the
+    user-authored overlay at DATA_DIR/kal_ka_setup/economic_calendar.json;
+    if that too is empty, fall back to the lean seed shipped with
+    calendar.py. The user is never required to upload anything."""
     from research.kal_ka_setup import calendar as CAL
+    overlay = []
+    try:
+        overlay = CAL.read() or []
+    except Exception:
+        overlay = []
+    try:
+        from research.kal_ka_setup import calendar_live as CL
+        items = CL.upcoming(hours=48, overlay=overlay)
+        if items:
+            return {"ok": True, "items": items, "source": "forexfactory"}
+    except Exception:
+        pass
     items = CAL.upcoming(hours=48)
-    return {"ok": True, "items": items}
+    return {"ok": True, "items": items, "source": "local" if items else "empty"}
 
 
 # ── Section 10/11 — levels to watch + bias meter ───────────────────────
@@ -542,9 +576,16 @@ def section_expiry_rules() -> dict:
     except Exception:
         pass
     return {"ok": True, "rules": [
-        "Wait for the first 15-min close after a gap.",
-        "Expiry = premium decays fast (theta works against buyers).",
-        "Daily loss limit hit → stop trading for the day.",
+        "Wait for the first 15-min close after the open — never trade the opening tick.",
+        "Only buy options on a clean break of Previous Day High / Low (PDH/PDL) with a 5-min confirming close.",
+        "Expiry day: premium decays fast — if you're long calls/puts and the move doesn't come in 15 min, exit.",
+        "Never let a losing trade breach your pre-set SL — paper tracker and live both enforce this.",
+        "Scale OUT at 1:1 (first partial), let the rest run with trailing SL.",
+        "Avoid trading in the first 15 min (noise) and the last 15 min (expiry squeeze) unless there's a clean setup.",
+        "Daily loss cap: once reached, stop for the day — no revenge trades.",
+        "If India VIX > 20 OR a high-impact event is within 30 min, reduce size by 50% or sit out.",
+        "Don't average down on a losing option — theta + wrong direction = double loss.",
+        "Always check OI pulse: FRESH SHORTS at your target strike = resistance confirmed; SHORT COVER = momentum fuel.",
     ]}
 
 

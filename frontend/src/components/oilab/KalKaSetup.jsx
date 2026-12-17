@@ -1741,7 +1741,7 @@ function GlobalsCard({ data }) {
   return (
     <Section
       title={<span className="flex items-center gap-2"><SectionNo n="03" /><Globe className="w-3.5 h-3.5 text-brand-300" />Global vs India</span>}
-      tip="Live from Yahoo Finance (cached 5 min). Optional manual override via DATA_DIR/kal_ka_setup/globals.json.">
+      tip="Live from Yahoo Finance (cached 5 min). No manual upload needed — fetched automatically each rebuild.">
       {!ok ? <Empty why={data?.why} /> : (
         <>
           <div className="text-[10px] text-gray-500 mb-1.5">
@@ -1791,10 +1791,11 @@ function TechnicalsCard({ data }) {
   // Which fundamentals tiles have real values — render only those, else one
   // compact "add via extras.json" tile instead of four greyed-out ones.
   const funds = [];
-  if (extras.pe_nifty) funds.push(['NIFTY P/E', extras.pe_nifty]);
-  if (extras.usd_inr) funds.push(['USD / INR', extras.usd_inr]);
-  if (extras.brent) funds.push(['Brent', extras.brent]);
-  if (extras.repo) funds.push(['RBI Repo', extras.repo]);
+  if (extras.pe_nifty) funds.push(['NIFTY P/E', extras.pe_nifty, extras._sources?.pe_nifty]);
+  if (extras.india_vix) funds.push(['India VIX', extras.india_vix, extras._sources?.india_vix]);
+  if (extras.usd_inr) funds.push(['USD / INR', extras.usd_inr, extras._sources?.usd_inr]);
+  if (extras.brent) funds.push(['Brent', extras.brent, extras._sources?.brent]);
+  if (extras.repo) funds.push(['RBI Repo', extras.repo, extras._sources?.repo]);
   const hasFii = fii && fii.ok !== false && fii.fii_net != null;
 
   return (
@@ -1814,9 +1815,11 @@ function TechnicalsCard({ data }) {
           <Tile label="MACD" value={<span className={`mono ${tone(data.macd)}`}>{fmtNum(data.macd, 2)}</span>}
                 sub={`sig ${fmtNum(data.macd_signal, 2)}`} />
 
-          {/* Fundamentals — only tiles with real values */}
-          {funds.map(([label, val]) => (
-            <Tile key={label} label={label} value={<span className="mono">{val}</span>} />
+          {/* Fundamentals — live Yahoo + NSE feeds. Source shown as sub-text. */}
+          {funds.map(([label, val, src]) => (
+            <Tile key={label} label={label}
+                  value={<span className="mono">{val}</span>}
+                  sub={src ? <span className="text-emerald-400/60">● live · {src}</span> : null} />
           ))}
 
           {/* FII / DII tile only when actually wired */}
@@ -1824,11 +1827,11 @@ function TechnicalsCard({ data }) {
             <Tile label="FII / DII ₹Cr" value={<span className="mono">{fii.fii_net}/{fii.dii_net}</span>} />
           )}
 
-          {/* One compact "add fundamentals" placeholder when nothing is set */}
+          {/* Only show the fallback tile when even the live feed is down */}
           {funds.length === 0 && !hasFii && (
             <Tile label="Fundamentals"
-                  value={<span className="text-[11px] text-gray-500 italic">optional</span>}
-                  sub="Add via DATA_DIR/kal_ka_setup/extras.json" />
+                  value={<span className="text-[11px] text-gray-500 italic">feeds down</span>}
+                  sub="Live Yahoo + NSE feeds unreachable. Will retry on next rebuild." />
           )}
         </div>
       )}
@@ -1987,8 +1990,8 @@ function RiskRadarCard({ data }) {
   return (
     <Section
       title={<span className="flex items-center gap-2"><SectionNo n="08" /><ShieldAlert className="w-3.5 h-3.5 text-amber-300" />Risk radar</span>}
-      tip="Editable JSON at DATA_DIR/kal_ka_setup/economic_calendar.json. POST /calendar from the API or UI to refresh.">
-      {items.length === 0 ? <Empty why="No events in the next 48h. Add some via the calendar JSON." /> : (
+      tip="Live from ForexFactory's public weekly feed (cached 15 min). Any item you pin via POST /calendar is layered on top.">
+      {items.length === 0 ? <Empty why="No events in the next 48h from ForexFactory. If the feed is down, add one via POST /calendar." /> : (
         <div className="space-y-1.5">
           {items.map((e, i) => (
             <div key={e.id || i} className="flex items-center gap-2 text-[11.5px]">
@@ -2054,7 +2057,7 @@ function ExpiryRulesCard({ data }) {
   return (
     <Section
       title={<span className="flex items-center gap-2"><SectionNo n="10" /><ListChecks className="w-3.5 h-3.5 text-brand-300" />Rules for expiry day</span>}
-      tip="Editable at DATA_DIR/kal_ka_setup/expiry_rules.json (array of strings).">
+      tip="Ships with sensible defaults covering gap/breakout/theta rules — optionally override at DATA_DIR/kal_ka_setup/expiry_rules.json.">
       <ol className="list-decimal list-inside space-y-1 text-[11.5px] text-gray-300">
         {rules.map((r, i) => <li key={i}>{r}</li>)}
       </ol>
