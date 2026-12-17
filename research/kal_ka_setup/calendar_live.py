@@ -143,14 +143,60 @@ def _fetch() -> list[dict]:
     return items
 
 
-def upcoming(hours: int = 48, overlay: Optional[list[dict]] = None) -> list[dict]:
-    """Next ``hours`` of events, newest first. ``overlay`` is the raw
-    contents of the local JSON — any item there with the same id wins over
-    the live feed, and ids not in the live feed get appended. That way a
-    pinned local event (one-off) still shows up."""
+# Regions that actually move Indian indices. The Canadian housing print, the
+# New Zealand confidence survey and the Japanese FPI don't — they get dropped
+# at the backend so the UI never has to scroll past them.
+_DEFAULT_REGIONS = ("IN", "US", "EU", "GB", "JP")
+_IMPACT_RANK = {"high": 3, "med": 2, "low": 1}
+# Keywords that matter even when the global feed classifies them as "low".
+# Anything else tagged low from a non-India region is pure noise.
+_KEEP_LOW_KEYWORDS = (
+    "FOMC", "CPI", "GDP", "NFP", "Non-Farm", "Payrolls", "Unemployment Rate",
+    "Fed Chair", "Powell", "Rate Decision", "BoE", "BOJ", "ECB", "RBI",
+    "MPC", "Repo", "Inflation",
+)
+
+
+def _is_noise(it: dict, regions: tuple[str, ...], min_impact: str) -> bool:
+    """Return True for events the Indian trader can safely ignore."""
+    region = str(it.get("region") or "").upper()
+    if region not in regions:
+        return True
+    impact = str(it.get("impact") or "low").lower()
+    cutoff = _IMPACT_RANK.get(min_impact, 2)
+    rank = _IMPACT_RANK.get(impact, 1)
+    if rank >= cutoff:
+        return False
+    # Low-impact but a critical keyword → keep it.
+    label = str(it.get("label") or "")
+    if any(k.lower() in label.lower() for k in _KEEP_LOW_KEYWORDS):
+        return False
+    # IN low-impact prints we also keep — they still move the home market.
+    if region == "IN":
+        return False
+    return True
+
+
+def upcoming(hours: int = 48,
+             overlay: Optional[list[dict]] = None,
+             regions: Optional[tuple[str, ...]] = None,
+             min_impact: str = "med") -> list[dict]:
+    """Next ``hours`` of events that matter for Indian index traders.
+
+    Default: only IN / US / EU / GB / JP events, only medium or high
+    impact (plus any low-impact event whose title contains a known
+    critical keyword like CPI / FOMC / BOJ). Everything else is dropped
+    at the backend so the UI is clean by default.
+
+    ``overlay`` is the raw contents of the local JSON — any item there
+    with the same id wins over the live feed, and anything the user
+    pinned bypasses the noise filter completely.
+    """
     now = datetime.now()
     live = _fetch()
     overlay = overlay or []
+    pinned_ids = {str(it.get("id") or "") for it in overlay}
+    regions = regions or _DEFAULT_REGIONS
     seen: dict = {}
     for src in (live, overlay):
         for it in src:
@@ -159,7 +205,9 @@ def upcoming(hours: int = 48, overlay: Optional[list[dict]] = None) -> list[dict
                 continue
             seen[iid] = it
     out = []
-    for it in seen.values():
+    for iid, it in seen.items():
+        if iid not in pinned_ids and _is_noise(it, regions, min_impact):
+            continue
         when_raw = it.get("when") or ""
         try:
             when = datetime.fromisoformat(when_raw.replace("Z", "+00:00"))
@@ -171,3 +219,29 @@ def upcoming(hours: int = 48, overlay: Optional[list[dict]] = None) -> list[dict
         if 0 <= delta <= hours * 3600:
             out.append({**it, "in_hours": round(delta / 3600, 1)})
     return sorted(out, key=lambda x: x["when"])
+
+
+def upcoming_counts(hours: int = 48) -> dict:
+    """Totals across all regions / impacts — for the UI header chip so the
+    user can see *how many* events exist outside the filter."""
+    now = datetime.now()
+    counts = {"high": 0, "med": 0, "low": 0,
+              "IN": 0, "US": 0, "EU": 0, "GB": 0, "JP": 0, "OTHER": 0,
+              "total": 0}
+    for it in _fetch():
+        when_raw = it.get("when") or ""
+        try:
+            when = datetime.fromisoformat(when_raw.replace("Z", "+00:00"))
+            if when.tzinfo is not None:
+                when = when.replace(tzinfo=None)
+        except ValueError:
+            continue
+        delta = (when - now).total_seconds()
+        if not (0 <= delta <= hours * 3600):
+            continue
+        counts["total"] += 1
+        impact = str(it.get("impact") or "low").lower()
+        counts[impact] = counts.get(impact, 0) + 1
+        region = str(it.get("region") or "").upper()
+        counts[region if region in counts else "OTHER"] += 1
+    return counts

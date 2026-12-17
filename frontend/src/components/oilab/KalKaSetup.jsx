@@ -1655,8 +1655,11 @@ function ReportCard({ data }) {
         <Empty prefix="" why="No levels were published for this session. Use the Levels publish UI to add some." />
       ) : (
         <>
-          <div className="text-[11.5px] text-gray-400 mb-2">
-            <span className="mono text-emerald-300 font-bold">{data.hit_count}</span> of {data.total} levels hit · {data.score_pct}%
+          <div className="text-[11.5px] text-gray-400 mb-2 flex items-center gap-2 flex-wrap">
+            <span><span className="mono text-emerald-300 font-bold">{data.hit_count}</span> of {data.total} levels hit · {data.score_pct}%</span>
+            {data.auto_generated && (
+              <Pill cls="bg-brand-500/15 text-brand-300">auto · PDH/PDL/PDC · 20-DMA · 10d swings</Pill>
+            )}
           </div>
           <div className="space-y-1.5">
             {items.map((it) => (
@@ -1987,11 +1990,24 @@ function HistoricalCard({ data }) {
 /* ── 09 — Risk radar ─────────────────────────────────────────────────── */
 function RiskRadarCard({ data }) {
   const items = data?.items || [];
+  const counts = data?.counts || {};
+  const totalInWindow = counts.total || items.length;
+  const noise = Math.max(0, totalInWindow - items.length);
   return (
     <Section
       title={<span className="flex items-center gap-2"><SectionNo n="08" /><ShieldAlert className="w-3.5 h-3.5 text-amber-300" />Risk radar</span>}
-      tip="Live from ForexFactory's public weekly feed (cached 15 min). Any item you pin via POST /calendar is layered on top.">
-      {items.length === 0 ? <Empty why="No events in the next 48h from ForexFactory. If the feed is down, add one via POST /calendar." /> : (
+      tip="IN/US/EU/GB/JP · high + med impact only (plus critical low-impact prints like CPI / FOMC / BOJ). Backend-filtered — low-impact Canadian housing prints and NZ confidence surveys never arrive here.">
+      <div className="flex items-center gap-2 mb-2 flex-wrap text-[10.5px] text-gray-400">
+        <Pill cls="bg-red-500/15 text-red-300">{counts.high || 0} high</Pill>
+        <Pill cls="bg-amber-500/15 text-amber-300">{counts.med || 0} med</Pill>
+        <span className="text-gray-500">showing {items.length} of {totalInWindow} · next 48h</span>
+        {noise > 0 && (
+          <Pill cls="bg-surface-3 text-gray-500">{noise} noise filtered</Pill>
+        )}
+      </div>
+      {items.length === 0 ? (
+        <Empty why="No high/med events for Indian markets in the next 48h. All clear." />
+      ) : (
         <div className="space-y-1.5">
           {items.map((e, i) => (
             <div key={e.id || i} className="flex items-center gap-2 text-[11.5px]">

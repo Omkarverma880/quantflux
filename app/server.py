@@ -61,6 +61,7 @@ from app.routes.oi_autotrade_routes import router as oi_autotrade_router
 from app.routes.scalper_routes import router as scalper_router
 from app.routes.oi_xray2_routes import router as oi_xray2_router
 from app.routes.kal_ka_setup_routes import router as kal_ka_setup_router
+from app.routes.gap_score_orb_routes import router as gap_score_orb_router
 from app.routes.anchored_vwap_routes import router as anchored_vwap_router
 from app.routes.data_ingestion_routes import router as data_ingestion_router
 from app.routes.portfolio_routes import router as portfolio_router
@@ -368,6 +369,16 @@ def _run_strategies_for_user(uid: int):
             except Exception as exc:
                 print(f"[BG] Scalper error user {uid}: {exc}", flush=True)
 
+        # Gap + Score + 5-min ORB: spot-signal strategy. Per-index paper/live, reads the
+        # 09:19 bias-tape score for direction, waits for an OR break, holds to 15:15 EOD
+        # exit. Self-rate-limited (3–10s). Isolated — no other engine's state is touched.
+        if authenticated:
+            try:
+                from research.gap_score_orb.engine import ENGINE as _gso
+                _gso.tick(db, uid, broker)
+            except Exception as exc:
+                print(f"[BG] Gap+Score+ORB error user {uid}: {exc}", flush=True)
+
         # Flux Strategy Test Lab: live paper trading with the same engine the backtest uses.
         # Rate-limited inside (20s) and PAPER only — this module has no order path at all.
         if authenticated:
@@ -656,6 +667,7 @@ app.include_router(oi_autotrade_router, prefix="/api/index-strategy/oi-lab/autot
 app.include_router(scalper_router, prefix="/api/index-strategy/oi-lab/scalper", tags=["Index-OIScalper"])
 app.include_router(oi_xray2_router, prefix="/api/index-strategy/oi-lab/xray2", tags=["Index-OIXRay2"])
 app.include_router(kal_ka_setup_router, prefix="/api/index-strategy/oi-lab/xray2/kal-ka-setup", tags=["Index-KalKaSetup"])
+app.include_router(gap_score_orb_router, prefix="/api/index-strategy/gap-score-orb", tags=["Index-GapScoreORB"])
 app.include_router(anchored_vwap_router, prefix="/api/index-strategy/anchored-vwap", tags=["Index-AnchoredVWAP"])
 app.include_router(flux_lab_router, prefix="/api/index-strategy/flux-lab", tags=["Index-FluxLab"])
 app.include_router(cas_game_router, prefix="/api/index-strategy/cas-game", tags=["Index-CASGame"])

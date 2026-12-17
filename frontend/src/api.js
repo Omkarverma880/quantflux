@@ -682,6 +682,22 @@ export const api = {
   kalAajLog: (p = {}) => request(`/index-strategy/oi-lab/xray2/kal-ka-setup/aaj/log?${new URLSearchParams(p || {})}`),
   kalAajMarkEod: (body) => request('/index-strategy/oi-lab/xray2/kal-ka-setup/aaj/log/mark-eod', { method: 'POST', body: JSON.stringify(body || {}) }),
 
+  // Gap + Score + 5-min ORB — spot-signal strategy with EOD exit.
+  // Paper + live, per-index (NIFTY / SENSEX / BANKNIFTY), reads score from
+  // the OI bias tape and places orders with the same safety model as Auto Trade.
+  gsoDesk: () => request('/index-strategy/gap-score-orb/desk'),
+  gsoConfigGet: () => request('/index-strategy/gap-score-orb/config'),
+  gsoConfigSave: (updates) => request('/index-strategy/gap-score-orb/config', {
+    method: 'POST', body: JSON.stringify({ updates: updates || {} }),
+  }),
+  gsoKill: (body) => request('/index-strategy/gap-score-orb/kill', {
+    method: 'POST', body: JSON.stringify(body || {}),
+  }),
+  gsoTick: () => request('/index-strategy/gap-score-orb/tick', { method: 'POST' }),
+  gsoSessions: (p = {}) => request(`/index-strategy/gap-score-orb/sessions?${new URLSearchParams(p || {})}`),
+  gsoTrades: (p = {}) => request(`/index-strategy/gap-score-orb/trades?${new URLSearchParams(p || {})}`),
+  gsoSquareoff: (tradeId) => request(`/index-strategy/gap-score-orb/trade/${tradeId}/squareoff`, { method: 'POST' }),
+
   // Anchored VWAP (Yesterday 1PM) — index strategy with full backtest.
   anchoredVwapMeta: () => request('/index-strategy/anchored-vwap/meta'),
   anchoredVwapBacktest: (body) => request('/index-strategy/anchored-vwap/backtest', {

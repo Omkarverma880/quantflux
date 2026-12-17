@@ -139,7 +139,14 @@ def _nearest_weekly_tag(index: str, day: date) -> Optional[str]:
 # ── Section 01 — report card (yesterday's levels vs today) ──────────────
 
 def section_report_card(db, user_id: int, index: str, today: date) -> dict:
-    """Score yesterday's published levels against today's 5-min bars."""
+    """Score yesterday's published levels against today's 5-min bars.
+
+    If the user hasn't published any levels for today, we auto-synthesise a
+    starter set from Section 09's computed "levels to watch" ladder (prev
+    swing high/low, 20-DMA, prev day close) so the card is always populated
+    instead of saying "No levels were published". The auto set carries the
+    flag ``auto_generated`` so the UI can label it.
+    """
     bars_df = _spot_intraday(index, today, interval_min=5)
     bars = []
     if bars_df is not None and not bars_df.empty:
@@ -149,7 +156,71 @@ def section_report_card(db, user_id: int, index: str, today: date) -> dict:
                          "low": _round(r["low"]),   "close": _round(r["close"])})
     from research.kal_ka_setup import levels as LV
     scored = LV.evaluate(db, user_id, today, index, bars)
-    return {"ok": True, "bars": bars, **scored}
+    auto_generated = False
+    # Fallback: synthesise from Section 09 ladder so the card is never empty.
+    if not scored.get("present") and bars:
+        auto_levels = _auto_levels_from_ladder(index, today)
+        if auto_levels:
+            scored = _evaluate_adhoc(auto_levels, bars)
+            auto_generated = True
+    return {"ok": True, "bars": bars, "auto_generated": auto_generated, **scored}
+
+
+def _auto_levels_from_ladder(index: str, day: date) -> list[dict]:
+    """Compute the same ladder Section 09 publishes (PDH/PDL/PDC/20-DMA/swings)
+    so the Report Card has something to score when the user hasn't published
+    anything. Zero dependency on the chain — pure daily history math."""
+    try:
+        df = _spot_daily(index, day - timedelta(days=60), day)
+        if df is None or len(df) < 25:
+            return []
+        df = df.reset_index(drop=True)
+        prev = df.iloc[-2] if len(df) >= 2 else df.iloc[-1]
+        sma20 = float(df["close"].rolling(20).mean().iloc[-1])
+        swing_low = float(df["low"].iloc[-10:-1].min())
+        swing_high = float(df["high"].iloc[-10:-1].max())
+        out = [
+            {"label": "PDH (prev day high)", "level": float(prev["high"]),
+             "direction": "above", "kind": "resistance"},
+            {"label": "PDL (prev day low)",  "level": float(prev["low"]),
+             "direction": "below", "kind": "support"},
+            {"label": "PDC (prev day close)","level": float(prev["close"]),
+             "direction": "target", "kind": "pivot"},
+            {"label": "20-DMA",              "level": _round(sma20),
+             "direction": "target", "kind": "trend"},
+            {"label": "10d swing high",      "level": _round(swing_high),
+             "direction": "above", "kind": "resistance"},
+            {"label": "10d swing low",       "level": _round(swing_low),
+             "direction": "below", "kind": "support"},
+        ]
+        return out
+    except Exception:
+        return []
+
+
+def _evaluate_adhoc(levels: list[dict], bars: list[dict]) -> dict:
+    """Same scoring logic as levels.evaluate() but takes a list in memory —
+    used for the Report-Card fallback where the levels aren't in the DB."""
+    out = []
+    for lv in levels:
+        hit_minute = None
+        for b in bars:
+            lo = float(b.get("low") or 0); hi = float(b.get("high") or 0)
+            cl = float(b.get("close") or 0)
+            if lv["direction"] == "above" and hi >= lv["level"] and cl >= lv["level"]:
+                hit_minute = int(b.get("minute") or 0); break
+            if lv["direction"] == "below" and lo <= lv["level"] and cl <= lv["level"]:
+                hit_minute = int(b.get("minute") or 0); break
+            if lv["direction"] == "target" and (lo <= lv["level"] <= hi):
+                hit_minute = int(b.get("minute") or 0); break
+        from research.kal_ka_setup.levels import _hhmm as _lv_hhmm
+        out.append({**lv, "held": hit_minute is None,
+                    "hit_minute": hit_minute,
+                    "hit_time": _lv_hhmm(hit_minute) if hit_minute is not None else None})
+    scored = sum(1 for x in out if not x["held"]) if out else 0
+    return {"present": True, "items": out,
+            "hit_count": scored, "total": len(out),
+            "score_pct": round(100.0 * scored / len(out), 1) if out else 0.0}
 
 
 # ── Section 02 — day story (gap, break, retest) ─────────────────────────
@@ -221,10 +292,43 @@ def section_global(index: str, day: date) -> dict:
                 return {"ok": True, "source": "manual", "rows": data}
     except Exception:
         pass
-    return {"ok": False, "why": "Global indices feed unreachable. "
-            "Yahoo Finance may be rate-limiting; retry in a minute. "
-            "Optional manual override: DATA_DIR/kal_ka_setup/globals.json "
-            "with [{name,close,change_pct}]."}
+    # Last-ditch: synthesise the three Indian rows from market_store so the
+    # card is never blank. Global tickers remain unavailable until Yahoo
+    # recovers, but the user can at least see NIFTY/SENSEX/BANKNIFTY moves.
+    fallback = _globals_from_store(day)
+    if fallback:
+        return {"ok": True, "source": "market_store", "rows": fallback,
+                "note": "Yahoo unreachable — showing Indian indices from local history. "
+                        "Global tickers will return when Yahoo recovers."}
+    return {"ok": False, "why": "Global indices feed temporarily unreachable. "
+            "Yahoo Finance is rate-limiting this host; it usually clears within "
+            "a minute. The Risk Radar, Technicals and Chain cards continue to work."}
+
+
+def _globals_from_store(day: date) -> list[dict]:
+    """Build a tiny rows list for NIFTY/SENSEX/BANKNIFTY out of market_store
+    so the Globals card has something to render when Yahoo is rate-limited."""
+    out = []
+    try:
+        for name, key in (("Nifty 50", "NIFTY"),
+                          ("Sensex",   "SENSEX"),
+                          ("Bank Nifty","BANKNIFTY")):
+            df = _spot_daily(key, day - timedelta(days=5), day)
+            if df is None or len(df) < 2:
+                continue
+            today = df.iloc[-1]; prev = df.iloc[-2]
+            close = float(today["close"]); pclose = float(prev["close"])
+            if close <= 0 or pclose <= 0:
+                continue
+            change = close - pclose
+            out.append({"name": name, "symbol": key, "ok": True,
+                        "close": round(close, 2),
+                        "prev_close": round(pclose, 2),
+                        "change": round(change, 2),
+                        "change_pct": round((change / pclose) * 100.0, 2)})
+    except Exception:
+        return []
+    return out
 
 
 # ── Section 04 — technicals + fundamentals ─────────────────────────────
@@ -491,10 +595,12 @@ def section_historical(index: str, day: date, rule: Optional[dict] = None) -> di
 # ── Section 09 — risk radar ────────────────────────────────────────────
 
 def section_risk_radar() -> dict:
-    """Prefer the live ForexFactory feed; if it is unreachable, use the
-    user-authored overlay at DATA_DIR/kal_ka_setup/economic_calendar.json;
-    if that too is empty, fall back to the lean seed shipped with
-    calendar.py. The user is never required to upload anything."""
+    """Prefer the live ForexFactory feed, aggressively filtered to only
+    the events that actually move Indian indices (IN / US / EU / GB / JP,
+    high + med impact, plus any low-impact event with a critical keyword
+    like CPI / FOMC / BOJ in the title). A pinned local item always
+    wins over the filter. Counts for the whole week are returned too so
+    the UI can show "filtered N of M" in the header."""
     from research.kal_ka_setup import calendar as CAL
     overlay = []
     try:
@@ -504,12 +610,20 @@ def section_risk_radar() -> dict:
     try:
         from research.kal_ka_setup import calendar_live as CL
         items = CL.upcoming(hours=48, overlay=overlay)
-        if items:
-            return {"ok": True, "items": items, "source": "forexfactory"}
+        try:
+            counts = CL.upcoming_counts(hours=48)
+        except Exception:
+            counts = {}
+        if items or counts.get("total"):
+            return {"ok": True, "items": items, "source": "forexfactory",
+                    "counts": counts,
+                    "filter_note": "showing IN/US/EU/GB/JP · high + med only "
+                                   "(plus critical low-impact prints)"}
     except Exception:
         pass
     items = CAL.upcoming(hours=48)
-    return {"ok": True, "items": items, "source": "local" if items else "empty"}
+    return {"ok": True, "items": items,
+            "source": "local" if items else "empty"}
 
 
 # ── Section 10/11 — levels to watch + bias meter ───────────────────────

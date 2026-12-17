@@ -51,8 +51,9 @@ _HEADERS = {
                   "(KHTML, like Gecko) Chrome/120.0 Safari/537.36",
     "Accept": "application/json,*/*;q=0.5",
 }
-_TIMEOUT_S = 6
+_TIMEOUT_S = 8
 _CACHE_TTL_S = 300        # 5 minutes
+_RETRY_ATTEMPTS = 2       # one retry on transient throttle / network blip
 
 _lock = threading.Lock()
 _cache: dict[str, dict] = {}  # ticker → {"at": ts, "payload": {...}}
@@ -66,14 +67,24 @@ def _fetch_one(ticker: str) -> Optional[dict]:
         if c and (now - c["at"]) < _CACHE_TTL_S:
             return c["payload"]
     url = _URL.format(sym=urllib.request.quote(ticker, safe=""))
-    try:
-        req = urllib.request.Request(url, headers=_HEADERS)
-        with urllib.request.urlopen(req, timeout=_TIMEOUT_S) as resp:
-            raw = resp.read()
-        data = json.loads(raw.decode("utf-8", errors="ignore"))
-    except (urllib.error.URLError, urllib.error.HTTPError,
-            json.JSONDecodeError, TimeoutError) as exc:
-        logger.debug("globals fetch failed for %s: %s", ticker, exc)
+    last_exc = None
+    data = None
+    for attempt in range(_RETRY_ATTEMPTS):
+        try:
+            req = urllib.request.Request(url, headers=_HEADERS)
+            with urllib.request.urlopen(req, timeout=_TIMEOUT_S) as resp:
+                raw = resp.read()
+            data = json.loads(raw.decode("utf-8", errors="ignore"))
+            break
+        except (urllib.error.URLError, urllib.error.HTTPError,
+                json.JSONDecodeError, TimeoutError) as exc:
+            last_exc = exc
+            # Quick back-off between attempts — still well under the 5-min cache TTL.
+            if attempt + 1 < _RETRY_ATTEMPTS:
+                time.sleep(0.4)
+    if data is None:
+        logger.debug("globals fetch failed for %s after %d tries: %s",
+                     ticker, _RETRY_ATTEMPTS, last_exc)
         return None
     try:
         result = (((data.get("chart") or {}).get("result") or [None])[0]) or {}
