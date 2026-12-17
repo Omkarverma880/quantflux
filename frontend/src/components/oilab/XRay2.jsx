@@ -6,11 +6,11 @@ import {
 import {
   TrendingUp, TrendingDown, Zap, ArrowUpRight, ArrowDownRight, Target, Shield,
   Activity, Layers, ChevronRight, Sparkles, Search, PlayCircle, PauseCircle,
-  SkipBack, SkipForward, RefreshCw, AlertTriangle, Fingerprint, Compass, CircleDot,
+  SkipBack, SkipForward, RefreshCw, AlertTriangle, Fingerprint, Compass, CircleDot, Radio,
 } from 'lucide-react';
 import { api } from '../../api';
 import { fmtInt, fmtNum, fmtPct, fmtQty, isNum, Section, Tip, Empty } from './ui';
-import KalKaSetup from './KalKaSetup';
+import KalKaSetup, { AajKaSetup } from './KalKaSetup';
 
 /**
  * OI X-Ray 2.0 — presentation-grade read of the SAME live snapshot the original X-Ray
@@ -1931,6 +1931,7 @@ export default function XRay2({ snap }) {
           <Btn id="footprint" lbl="Footprint" Icon={Fingerprint} />
           <Btn id="replay" lbl="Replay" Icon={PlayCircle} />
           <Btn id="kal-ka" lbl="Kal Ka Setup" Icon={Compass} />
+          <Btn id="aaj-ka" lbl="Aaj Ka Setup" Icon={Radio} />
         </div>
       </div>
 
@@ -1966,6 +1967,7 @@ export default function XRay2({ snap }) {
           {plus === 'footprint' && <Footprint indexKey={indexKey} />}
           {plus === 'replay' && <Replay indexKey={indexKey} />}
           {plus === 'kal-ka' && <KalKaSetup indexKey={indexKey} />}
+          {plus === 'aaj-ka' && <AajKaSetup indexKey={indexKey} />}
         </div>
       )}
     </div>

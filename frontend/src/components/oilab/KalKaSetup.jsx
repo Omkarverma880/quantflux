@@ -24,6 +24,68 @@ const INDICES = [
   { k: 'SENSEX', label: 'SENSEX'   },
 ];
 
+/**
+ * Aaj Ka Setup — TODAY's live trading dashboard.
+ *
+ * Mirror of Kal Ka Setup's header/toggle, but the body is just the live
+ * Aaj Ka Call component which itself renders:
+ *   • dual CE/PE side cards (greeks, confidence sparklines, payoff curve)
+ *   • position sizer
+ *   • trend quality + NIFTY vs BN divergence + session CVD sparkline
+ *   • intraday levels + OI pulse 4-quadrant
+ *   • today's paper-tracked calls ledger
+ *   • sticky strip + unread badge + keyboard shortcuts + notifications
+ *
+ * Kal Ka Setup = plan for TOMORROW. Aaj Ka Setup = act on TODAY. Clean split.
+ */
+export function AajKaSetup({ indexKey = 'NIFTY' }) {
+  const [index, setIndex] = useState(INDICES.some((i) => i.k === indexKey) ? indexKey : 'NIFTY');
+
+  // Shortcut: 1/2 to swap indices, consistent with Kal Ka Setup
+  useEffect(() => {
+    const handler = (e) => {
+      if (['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target?.tagName)) return;
+      if (e.key === '1') setIndex('NIFTY');
+      if (e.key === '2') setIndex('SENSEX');
+    };
+    window.addEventListener('keydown', handler);
+    return () => window.removeEventListener('keydown', handler);
+  }, []);
+
+  return (
+    <div className="space-y-4">
+      <div className="card !p-3 flex flex-wrap items-center gap-2 justify-between">
+        <div className="flex items-center gap-2">
+          <Radio className="w-4 h-4 text-emerald-300" />
+          <div className="text-[13px] font-bold text-white">
+            Aaj ka trading setup
+            <span className="ml-2 text-[11px] text-gray-500 font-normal">
+              live · act on today's session
+            </span>
+          </div>
+        </div>
+        <div className="flex items-center gap-2">
+          <div className="flex rounded-full bg-surface-2 border border-surface-3 p-0.5">
+            {INDICES.map((i) => (
+              <button key={i.k}
+                onClick={() => setIndex(i.k)}
+                className={`px-3 py-1 text-[11px] font-semibold rounded-full transition ${index === i.k ? 'bg-brand-500 text-white' : 'text-gray-400 hover:text-white'}`}>
+                {i.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      <TickerStrip />
+
+      <AajKaCall index={index} />
+
+      <ClosingDisclaimer />
+    </div>
+  );
+}
+
 export default function KalKaSetup({ indexKey = 'NIFTY' }) {
   const [index, setIndex] = useState(INDICES.some((i) => i.k === indexKey) ? indexKey : 'NIFTY');
   const [snap, setSnap] = useState(null);
@@ -107,8 +169,9 @@ export default function KalKaSetup({ indexKey = 'NIFTY' }) {
 
       <TickerStrip />
 
-      {/* Aaj Ka Call — LIVE recommendation, sits above the pre-market cards */}
-      <AajKaCall index={index} />
+      {/* Kal Ka Setup = plan for TOMORROW's session.
+          The live/today-focused Aaj Ka Call + intraday panels now live in the
+          separate "Aaj Ka Setup" tab next to this one. */}
 
       {err && <div className="card !p-3 text-[12px] text-red-400">{err}</div>}
       {loading && !snap && <div className="card !p-4 text-[12px] text-gray-500 flex items-center gap-2">
