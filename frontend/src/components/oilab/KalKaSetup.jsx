@@ -1,15 +1,16 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ResponsiveContainer, LineChart, Line, XAxis, YAxis, Tooltip, CartesianGrid,
-  BarChart, Bar, ReferenceLine, ReferenceArea,
+  BarChart, Bar, ReferenceLine, ReferenceArea, LabelList,
 } from 'recharts';
 import {
-  Calendar, ChevronLeft, ChevronRight, Compass, Download, Eye, Flame, Gauge,
+  Activity, Calendar, ChevronLeft, ChevronRight, Compass, Download, Eye, Flame, Gauge,
   Globe, Hash, Layers, LineChart as LineIcon, ListChecks, Loader2, Play,
-  RefreshCw, ShieldAlert, Sparkles, Target, Trophy, TrendingDown, TrendingUp,
-  Zap,
+  Radio, RefreshCw, ShieldAlert, Sparkles, Target, Trophy, TrendingDown,
+  TrendingUp, Zap,
 } from 'lucide-react';
 import { api } from '../../api';
+import { useToast } from '../../ToastContext';
 import { fmtNum, fmtInt, fmtSignedPct, fmtRupee, isNum, tone, Section, Tip } from './ui';
 
 /**
@@ -58,6 +59,18 @@ export default function KalKaSetup({ indexKey = 'NIFTY' }) {
 
   useEffect(() => { if (card >= cards.length) setCard(0); }, [cards.length, card]);
 
+  // Global shortcuts for index switch + story mode
+  useEffect(() => {
+    const handler = (e) => {
+      if (['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target?.tagName)) return;
+      if (e.key === '1') { setIndex('NIFTY'); }
+      if (e.key === '2') { setIndex('SENSEX'); }
+      if (e.key === 's' || e.key === 'S') { setStoryMode((v) => !v); }
+    };
+    window.addEventListener('keydown', handler);
+    return () => window.removeEventListener('keydown', handler);
+  }, []);
+
   return (
     <div className="space-y-4">
       {/* Header */}
@@ -93,6 +106,9 @@ export default function KalKaSetup({ indexKey = 'NIFTY' }) {
       </div>
 
       <TickerStrip />
+
+      {/* Aaj Ka Call — LIVE recommendation, sits above the pre-market cards */}
+      <AajKaCall index={index} />
 
       {err && <div className="card !p-3 text-[12px] text-red-400">{err}</div>}
       {loading && !snap && <div className="card !p-4 text-[12px] text-gray-500 flex items-center gap-2">
@@ -145,10 +161,1293 @@ function TickerStrip() {
 }
 
 /* ─────────────────────────────────────────────────────────────────────── */
+/*                       Aaj Ka Call — LIVE recommender                     */
+/* ─────────────────────────────────────────────────────────────────────── */
+
+// Prefs keyed in localStorage so they survive page reload.
+const PREF = {
+  auto:    'qf.aaj.auto',
+  int:     'qf.aaj.interval',
+  sound:   'qf.aaj.sound',
+  toast:   'qf.aaj.toast',
+  notify:  'qf.aaj.notify',
+  density: 'qf.aaj.density',    // 'comfortable' | 'dense'
+};
+const readPref = (k, d) => {
+  try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); }
+  catch { return d; }
+};
+const writePref = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} };
+
+/**
+ * Short "ding" via the Web Audio API — no audio file, no external asset.
+ * Called only when the recommendation actually flips, never on every tick.
+ */
+function ping(type = 'flip') {
+  try {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return;
+    const ctx = new Ctx();
+    const now = ctx.currentTime;
+    const freqs = type === 'win'  ? [660, 880, 1100]
+                : type === 'loss' ? [440, 330]
+                : /* flip */         [520, 780];
+    freqs.forEach((f, i) => {
+      const o = ctx.createOscillator();
+      const g = ctx.createGain();
+      o.type = 'sine'; o.frequency.value = f;
+      o.connect(g); g.connect(ctx.destination);
+      const t0 = now + i * 0.11;
+      g.gain.setValueAtTime(0, t0);
+      g.gain.linearRampToValueAtTime(0.14, t0 + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.001, t0 + 0.18);
+      o.start(t0); o.stop(t0 + 0.2);
+    });
+    setTimeout(() => ctx.close().catch(() => {}), 800);
+  } catch {}
+}
+
+/**
+ * Sparkline — tiny inline SVG, 60×20 default. Points are plain numbers.
+ * Used for confidence history per side and session CVD.
+ */
+function Sparkline({ values, w = 80, h = 22, stroke = '#60a5fa', fill }) {
+  if (!values || values.length < 2) return <svg width={w} height={h} />;
+  const min = Math.min(...values);
+  const max = Math.max(...values);
+  const span = Math.max(1, max - min);
+  const step = w / (values.length - 1);
+  const pts = values.map((v, i) => [i * step, h - ((v - min) / span) * h]);
+  const d = pts.map(([x, y], i) => `${i === 0 ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`).join(' ');
+  const last = pts[pts.length - 1];
+  return (
+    <svg width={w} height={h} className="overflow-visible">
+      {fill && <path d={`${d} L${w},${h} L0,${h} Z`} fill={fill} opacity="0.3" />}
+      <path d={d} fill="none" stroke={stroke} strokeWidth="1.3" />
+      <circle cx={last[0]} cy={last[1]} r="1.8" fill={stroke} />
+    </svg>
+  );
+}
+
+/** Download today's paper calls as a CSV file. Pure client-side. */
+function exportCSV(rows, index) {
+  if (!rows?.length) return;
+  const cols = ['opened_at', 'direction', 'strike', 'moneyness', 'entry_premium',
+                'sl_premium', 'tgt_premium', 'last_premium',
+                'peak_premium', 'trough_premium', 'net_premium_pts',
+                'result', 'rr', 'bias', 'score'];
+  const esc = (v) => {
+    if (v == null) return '';
+    const s = String(v);
+    return /[,"\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  const lines = [cols.join(',')];
+  for (const r of rows) lines.push(cols.map((c) => esc(r[c])).join(','));
+  const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `aaj-ka-call-${index}-${new Date().toISOString().slice(0, 10)}.csv`;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+function AajKaCall({ index }) {
+  const toast = useToast();
+  const [data, setData] = useState(null);
+  const [err, setErr] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [auto, setAuto] = useState(() => readPref(PREF.auto, true));
+  const [interval, setIntervalSecs] = useState(() => readPref(PREF.int, 25));
+  const [soundOn, setSoundOn] = useState(() => readPref(PREF.sound, true));
+  const [toastOn, setToastOn] = useState(() => readPref(PREF.toast, true));
+  const [notifyOn, setNotifyOn] = useState(() => readPref(PREF.notify, false));
+  const [density, setDensity] = useState(() => readPref(PREF.density, 'comfortable'));
+  const [lastAt, setLastAt] = useState(null);
+  const [log, setLog] = useState({ rows: [], totals: null });
+  const [, setNowTick] = useState(0);
+  const prevCallRef = useRef(null);
+  const firstLoadRef = useRef(true);
+  const confHistRef = useRef({ CE: [], PE: [] });   // last ~60 confidence values per side
+  const [confRevision, setConfRevision] = useState(0);
+  const [unread, setUnread] = useState(false);
+  const [livePulse, setLivePulse] = useState(null); // {spot, change, change_pct, at}
+  const cardRef = useRef(null);
+  const [showStickyStrip, setShowStickyStrip] = useState(false);
+
+  useEffect(() => writePref(PREF.auto, auto), [auto]);
+  useEffect(() => writePref(PREF.int, interval), [interval]);
+  useEffect(() => writePref(PREF.sound, soundOn), [soundOn]);
+  useEffect(() => writePref(PREF.toast, toastOn), [toastOn]);
+  useEffect(() => writePref(PREF.notify, notifyOn), [notifyOn]);
+  useEffect(() => writePref(PREF.density, density), [density]);
+
+  // Request browser notification permission once when the user turns notify on.
+  useEffect(() => {
+    if (!notifyOn || typeof Notification === 'undefined') return;
+    if (Notification.permission === 'default') Notification.requestPermission().catch(() => {});
+  }, [notifyOn]);
+
+  const pushNotify = useCallback((title, body) => {
+    try {
+      if (!notifyOn || typeof Notification === 'undefined') return;
+      if (Notification.permission !== 'granted') return;
+      const n = new Notification(title, { body, silent: true, tag: 'aaj-ka-call' });
+      setTimeout(() => n.close(), 8000);
+    } catch {}
+  }, [notifyOn]);
+
+  // Light live-spot ticker — polled every 2s, independent of the 25s heavy call
+  useEffect(() => {
+    let alive = true;
+    const pull = async () => {
+      try {
+        const r = await api.kalAajSpot({ index });
+        if (alive && r?.status !== 'error' && r?.payload) setLivePulse(r.payload);
+      } catch {}
+    };
+    pull();
+    const id = setInterval(pull, 2000);
+    return () => { alive = false; clearInterval(id); };
+  }, [index]);
+
+  // IntersectionObserver for the sticky strip
+  useEffect(() => {
+    if (!cardRef.current || typeof IntersectionObserver === 'undefined') return undefined;
+    const io = new IntersectionObserver(
+      ([entry]) => setShowStickyStrip(!entry.isIntersecting),
+      { rootMargin: '-40px 0px 0px 0px' },
+    );
+    io.observe(cardRef.current);
+    return () => io.disconnect();
+  }, []);
+
+  // Keyboard shortcuts
+  useEffect(() => {
+    const handler = (e) => {
+      if (['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target?.tagName)) return;
+      if (e.key === 'r' || e.key === 'R') { e.preventDefault(); load(); }
+      if (e.key === 'a' || e.key === 'A') { e.preventDefault(); setAuto((v) => !v); }
+      if (e.key === 'd' || e.key === 'D') { e.preventDefault(); setDensity((d) => d === 'dense' ? 'comfortable' : 'dense'); }
+      if (e.key === 'Escape' && unread) { e.preventDefault(); setUnread(false); }
+    };
+    window.addEventListener('keydown', handler);
+    return () => window.removeEventListener('keydown', handler);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [unread]);
+
+  const loadLog = useCallback(async () => {
+    try {
+      const r = await api.kalAajLog({ index });
+      if (r?.status !== 'error') setLog({ rows: r?.rows || [], totals: r?.totals || null });
+    } catch {}
+  }, [index]);
+
+  const load = useCallback(async () => {
+    setBusy(true); setErr('');
+    try {
+      const r = await api.kalAajSetup({ index });
+      if (r?.status === 'error') { setErr(r.message || 'failed'); return; }
+      const payload = r.payload || null;
+      setData(payload); setLastAt(Date.now());
+
+      // Change detection — sound + toast on flip, not on every poll
+      const rec = payload?.recommendation || {};
+      const tracker = payload?.tracker || {};
+      const sig = {
+        verdict: rec.verdict || 'WAIT',
+        direction: rec.direction || null,
+        strike: rec.strike || null,
+      };
+      const prev = prevCallRef.current;
+      const isFirst = firstLoadRef.current;
+      firstLoadRef.current = false;
+
+      if (!isFirst && prev) {
+        const flipped = tracker.flipped
+          || prev.verdict !== sig.verdict
+          || prev.direction !== sig.direction
+          || prev.strike !== sig.strike;
+        if (flipped) {
+          if (soundOn) ping('flip');
+          const msg = sig.verdict === 'TRADE'
+            ? `Aaj Ka Call — ${index} ${sig.strike} ${sig.direction} @ ₹${rec.premium ?? '—'}`
+            : `Aaj Ka Call — WAIT: ${rec.reason || 'no edge'}`;
+          if (toastOn) {
+            if (sig.verdict === 'TRADE') toast.success(msg, 7000);
+            else toast.warning(msg, 7000);
+          }
+          pushNotify(`Aaj Ka Call · ${index}`, msg);
+          setUnread(true);
+          try { cardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch {}
+        }
+        // Closed events from the server-side paper tracker
+        if (tracker.closed === 'WIN') {
+          if (soundOn) ping('win');
+          if (toastOn) toast.success(`Previous ${index} call HIT TARGET`);
+          pushNotify(`Aaj Ka Call · ${index}`, `Previous call HIT TARGET`);
+        } else if (tracker.closed === 'LOSS') {
+          if (soundOn) ping('loss');
+          if (toastOn) toast.error(`Previous ${index} call hit stop loss`);
+          pushNotify(`Aaj Ka Call · ${index}`, `Previous call hit stop loss`);
+        }
+      }
+      prevCallRef.current = sig;
+
+      // Confidence history per side — 60 pts ≈ 25 minutes at 25s cadence
+      const sides = payload?.recommendation?.sides || {};
+      const history = confHistRef.current;
+      ['CE', 'PE'].forEach((k) => {
+        const c = sides[k]?.confidence;
+        if (typeof c === 'number') {
+          history[k] = [...(history[k] || []), c].slice(-60);
+        }
+      });
+      setConfRevision((v) => v + 1);
+
+      // Refresh log for the Today's Calls panel every time the call might have changed
+      if (tracker.new || tracker.closed || tracker.flipped) await loadLog();
+    } catch (e) { setErr(String(e.message || e)); }
+    finally { setBusy(false); }
+  }, [index, soundOn, toastOn, toast, loadLog]);
+
+  useEffect(() => { firstLoadRef.current = true; prevCallRef.current = null;
+                     load(); loadLog(); /* eslint-disable-next-line */ }, [index]);
+  useEffect(() => {
+    if (!auto) return undefined;
+    const id = setInterval(load, Math.max(10, interval) * 1000);
+    return () => clearInterval(id);
+  }, [auto, interval, load]);
+  useEffect(() => {
+    const id = setInterval(() => setNowTick((t) => t + 1), 1000);
+    return () => clearInterval(id);
+  }, []);
+
+  const ageSec = lastAt ? Math.max(0, Math.round((Date.now() - lastAt) / 1000)) : null;
+  const rec = data?.recommendation || null;
+  const verdict = rec?.verdict || '—';
+  const isTrade = verdict === 'TRADE';
+  const dir = rec?.direction;
+  const toneCls = isTrade
+    ? (dir === 'CE' ? 'from-emerald-500/15 to-emerald-500/5 border-emerald-500/40'
+                    : 'from-red-500/15 to-red-500/5 border-red-500/40')
+    : 'from-amber-500/10 to-amber-500/5 border-amber-500/30';
+
+  const isDense = density === 'dense';
+  const confHist = confHistRef.current; // referenced; confRevision forces re-render
+
+  return (
+    <div className={`space-y-3 ${isDense ? 'text-[11px]' : ''}`}>
+      {/* STICKY STRIP — appears when the main card scrolls out of view */}
+      {showStickyStrip && rec && (
+        <StickyAajStrip index={index} rec={rec} live={livePulse} onDismiss={() => {
+          setUnread(false);
+          cardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }} unread={unread} />
+      )}
+
+      <div ref={cardRef} className={`rounded-xl border bg-gradient-to-br ${toneCls} ${isDense ? 'p-2' : 'p-3'} ${unread ? 'ring-2 ring-brand-400/60' : ''}`}>
+        {/* header row */}
+        <div className="flex items-center gap-2 mb-2 flex-wrap">
+          <Radio className={`w-4 h-4 ${isTrade ? (dir === 'CE' ? 'text-emerald-300' : 'text-red-300') : 'text-amber-300'}`} />
+          <span className="text-[12px] font-black uppercase tracking-[0.15em] text-white">Aaj Ka Call</span>
+          {unread && (
+            <button onClick={() => setUnread(false)} className="ml-1" title="Click to dismiss (Esc)">
+              <span className="relative inline-block w-2.5 h-2.5">
+                <span className="absolute inset-0 rounded-full bg-brand-400 animate-ping opacity-75" />
+                <span className="absolute inset-0 rounded-full bg-brand-400" />
+              </span>
+            </button>
+          )}
+          <Pill cls={isTrade ? (dir === 'CE' ? 'bg-emerald-500/20 text-emerald-300' : 'bg-red-500/20 text-red-300')
+                             : 'bg-amber-500/20 text-amber-300'}>
+            {verdict}{isTrade && dir ? ` · ${dir}` : ''}
+          </Pill>
+
+          {/* Live spot pulse */}
+          {livePulse?.ok && (
+            <div className="flex items-center gap-1.5 ml-1 px-2 py-0.5 rounded-full border border-surface-3 bg-surface-1/80">
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+              <span className="mono text-[11px] font-bold text-white tabular-nums">{fmtNum(livePulse.spot, 2)}</span>
+              {isNum(livePulse.change) && (
+                <span className={`mono text-[10px] font-bold ${livePulse.change >= 0 ? 'text-emerald-300' : 'text-red-300'}`}>
+                  {livePulse.change >= 0 ? '+' : ''}{fmtNum(livePulse.change, 2)} ({fmtSignedPct((livePulse.change_pct || 0) / 100, 2)})
+                </span>
+              )}
+              <span className="text-[9px] text-gray-500 mono">{livePulse.at}</span>
+            </div>
+          )}
+
+          <span className="text-[10px] text-gray-400 ml-1">
+            {auto ? `every ${interval}s` : 'paused'}
+          </span>
+          <div className="ml-auto flex items-center gap-2 flex-wrap">
+            <span className="text-[10px] text-gray-500 mono">
+              {ageSec != null ? `${ageSec}s ago` : '—'}
+            </span>
+            <label className="text-[10px] text-gray-400 flex items-center gap-1 cursor-pointer select-none" title="Tone on flip">
+              <input type="checkbox" checked={soundOn} onChange={(e) => setSoundOn(e.target.checked)} className="accent-brand-500 w-3 h-3" />
+              sound
+            </label>
+            <label className="text-[10px] text-gray-400 flex items-center gap-1 cursor-pointer select-none" title="Toast on flip">
+              <input type="checkbox" checked={toastOn} onChange={(e) => setToastOn(e.target.checked)} className="accent-brand-500 w-3 h-3" />
+              toast
+            </label>
+            <label className="text-[10px] text-gray-400 flex items-center gap-1 cursor-pointer select-none" title="Browser notification (works in background)">
+              <input type="checkbox" checked={notifyOn} onChange={(e) => setNotifyOn(e.target.checked)} className="accent-brand-500 w-3 h-3" />
+              notify
+            </label>
+            <label className="text-[10px] text-gray-400 flex items-center gap-1 cursor-pointer select-none" title="Auto-refresh (A)">
+              <input type="checkbox" checked={auto} onChange={(e) => setAuto(e.target.checked)} className="accent-brand-500 w-3 h-3" />
+              auto
+            </label>
+            <select value={interval} onChange={(e) => setIntervalSecs(Number(e.target.value))}
+              className="bg-surface-2 border border-surface-3 rounded text-[10px] px-1 py-0.5 text-gray-300">
+              <option value={10}>10s</option><option value={15}>15s</option>
+              <option value={25}>25s</option><option value={45}>45s</option><option value={90}>90s</option>
+            </select>
+            <button onClick={() => setDensity((d) => d === 'dense' ? 'comfortable' : 'dense')}
+              className="btn-secondary !py-0.5 !px-2 text-[10px]"
+              title="Density (D)">
+              {density === 'dense' ? 'dense' : 'roomy'}
+            </button>
+            <button onClick={load} disabled={busy} className="btn-secondary !py-0.5 !px-2 text-[10px]" title="Refresh (R)">
+              <RefreshCw className={`w-3 h-3 inline mr-1 ${busy ? 'animate-spin' : ''}`} />now
+            </button>
+          </div>
+        </div>
+
+        {err && <div className="text-[11.5px] text-red-400 mb-2">{err}</div>}
+
+        {!rec ? (
+          <div className="text-[11.5px] text-gray-500 italic">Building…</div>
+        ) : (
+          <DualSidePanel rec={rec} index={index} confHist={confHist} />
+        )}
+      </div>
+
+      {/* Position sizing + Intraday levels + OI pulse */}
+      <PositionSizer rec={rec} index={index} />
+
+      {/* Context strip: Trend quality + Divergence + CVD sparkline */}
+      <div className="grid gap-3 md:grid-cols-3">
+        <TrendQualityCard data={data?.trend_quality} />
+        <DivergenceCard data={data?.divergence} />
+        <CVDCard data={data?.cvd_series} />
+      </div>
+
+      <div className="grid gap-3 md:grid-cols-2">
+        <IntradayLevelsCard data={data?.intraday_levels} spot={rec?.spot} />
+        <OIPulseCard data={data?.oi_pulse} />
+      </div>
+
+      {/* Today's Calls — paper-tracked log */}
+      <TodaysCalls index={index} data={log} reload={loadLog} />
+
+      {/* Keyboard hint strip */}
+      <div className="text-[10px] text-gray-600 flex items-center gap-3 flex-wrap">
+        <span>kbd:</span>
+        <Kbd>R</Kbd><span>refresh</span>
+        <Kbd>A</Kbd><span>auto</span>
+        <Kbd>D</Kbd><span>density</span>
+        <Kbd>Esc</Kbd><span>dismiss unread</span>
+      </div>
+    </div>
+  );
+}
+
+function Kbd({ children }) {
+  return <kbd className="px-1 py-0.5 rounded border border-surface-3 bg-surface-2 text-gray-400 text-[9.5px] mono">{children}</kbd>;
+}
+
+/* ── Sticky Aaj Ka Call strip ───────────────────────────────────────── */
+
+function StickyAajStrip({ index, rec, live, onDismiss, unread }) {
+  const primary = rec?.sides?.[rec?.primary_side];
+  return (
+    <div className="sticky top-0 z-30 -mx-2 px-2 py-1 bg-surface-1/95 backdrop-blur border-b border-surface-3 flex items-center gap-2 text-[11px] flex-wrap">
+      <Radio className={`w-3.5 h-3.5 ${primary?.direction === 'CE' ? 'text-emerald-300' : primary?.direction === 'PE' ? 'text-red-300' : 'text-amber-300'}`} />
+      <span className="font-bold text-white">{index}</span>
+      {primary ? (
+        <>
+          <Pill cls={primary.direction === 'CE' ? 'bg-emerald-500/20 text-emerald-300' : 'bg-red-500/20 text-red-300'}>
+            {primary.strike} {primary.direction}
+          </Pill>
+          {primary.premium != null && <span className="mono text-white font-bold">@ ₹{primary.premium}</span>}
+          <Pill cls="bg-brand-500/15 text-brand-300">{primary.status} {primary.confidence}%</Pill>
+          {primary.greeks?.theta_burn_inr_per_hour != null && (
+            <span className={`mono ${primary.greeks.theta_burn_inr_per_hour >= 300 ? 'text-red-300' : primary.greeks.theta_burn_inr_per_hour >= 100 ? 'text-amber-300' : 'text-gray-400'}`}>
+              θ −₹{primary.greeks.theta_burn_inr_per_hour}/hr
+            </span>
+          )}
+        </>
+      ) : (
+        <Pill cls="bg-amber-500/15 text-amber-300">WAIT · {rec?.reason || 'no edge'}</Pill>
+      )}
+      {live?.ok && (
+        <span className="mono text-[11px] text-gray-300 ml-1">{fmtNum(live.spot, 2)}
+          <span className={`ml-1 text-[10px] ${(live.change || 0) >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
+            {(live.change || 0) >= 0 ? '+' : ''}{fmtNum(live.change, 2)}
+          </span>
+        </span>
+      )}
+      <button onClick={onDismiss}
+        className="ml-auto btn-secondary !py-0.5 !px-2 text-[10px]"
+        title="Jump to the Aaj Ka Call card">
+        {unread ? 'new · view' : 'view'}
+      </button>
+    </div>
+  );
+}
+
+/* ── Trend-Quality card ─────────────────────────────────────────────── */
+
+function TrendQualityCard({ data }) {
+  const ok = data?.ok;
+  const verdict = data?.verdict;
+  const score = data?.score;
+  const cls = verdict === 'trending' ? 'from-emerald-500/15 to-emerald-500/5 border-emerald-500/40 text-emerald-300'
+             : verdict === 'chop' ? 'from-red-500/15 to-red-500/5 border-red-500/40 text-red-300'
+             : 'from-amber-500/10 to-amber-500/5 border-amber-500/30 text-amber-300';
+  return (
+    <div className={`rounded-lg border bg-gradient-to-br ${ok ? cls : 'from-surface-2 to-surface-1 border-surface-3'} p-3`}>
+      <div className="text-[10px] uppercase tracking-wider text-gray-500 font-bold flex items-center gap-1.5">
+        <Activity className="w-3 h-3" />Trend Quality
+      </div>
+      {!ok ? <div className="text-[11px] text-gray-500 italic mt-1">{data?.why || 'not available'}</div> : (
+        <>
+          <div className="flex items-baseline gap-2 mt-1">
+            <div className="text-2xl font-black mono text-white tabular-nums">{score}</div>
+            <div className="text-[12px] font-bold uppercase tracking-wider">{verdict}</div>
+          </div>
+          <div className="mt-1 h-1.5 rounded bg-surface-3 overflow-hidden">
+            <div className={`h-full ${verdict === 'trending' ? 'bg-emerald-500' : verdict === 'chop' ? 'bg-red-500' : 'bg-amber-500'}`}
+              style={{ width: `${score}%` }} />
+          </div>
+          <div className="mt-1.5 flex flex-wrap gap-1">
+            {(data.factors || []).map((f, i) => <Pill key={i}>{f}</Pill>)}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+/* ── Divergence card ─────────────────────────────────────────────────── */
+
+function DivergenceCard({ data }) {
+  const ok = data?.ok;
+  const verdict = data?.verdict;
+  const cls = verdict === 'ALIGNED' ? 'border-emerald-500/40'
+             : verdict === 'DIVERGING' ? 'border-red-500/40'
+             : 'border-surface-3';
+  return (
+    <div className={`rounded-lg border bg-surface-2/40 p-3 ${cls}`}>
+      <div className="text-[10px] uppercase tracking-wider text-gray-500 font-bold flex items-center gap-1.5">
+        <Compass className="w-3 h-3" />NIFTY vs BANK NIFTY
+      </div>
+      {!ok ? <div className="text-[11px] text-gray-500 italic mt-1">{data?.why || 'not available'}</div> : (
+        <>
+          <div className="grid grid-cols-2 gap-2 mt-1 text-[11.5px]">
+            <div>
+              <div className="text-[10px] text-gray-500">NIFTY</div>
+              <div className={`mono font-bold ${(data.nifty_pct || 0) >= 0 ? 'text-emerald-300' : 'text-red-300'}`}>
+                {(data.nifty_pct || 0) >= 0 ? '+' : ''}{data.nifty_pct}%
+              </div>
+              <div className="text-[9.5px] text-gray-500 mono">{fmtNum(data.nifty_close, 2)}</div>
+            </div>
+            <div>
+              <div className="text-[10px] text-gray-500">BANK NIFTY</div>
+              <div className={`mono font-bold ${(data.banknifty_pct || 0) >= 0 ? 'text-emerald-300' : 'text-red-300'}`}>
+                {(data.banknifty_pct || 0) >= 0 ? '+' : ''}{data.banknifty_pct}%
+              </div>
+              <div className="text-[9.5px] text-gray-500 mono">{fmtNum(data.banknifty_close, 2)}</div>
+            </div>
+          </div>
+          <div className="mt-2 flex items-center gap-2">
+            <Pill cls={verdict === 'ALIGNED' ? 'bg-emerald-500/15 text-emerald-300'
+                     : verdict === 'DIVERGING' ? 'bg-red-500/15 text-red-300'
+                     : verdict === 'BN_LEADING' ? 'bg-brand-500/15 text-brand-300'
+                     : verdict === 'BN_LAGGING' ? 'bg-amber-500/15 text-amber-300'
+                     : 'bg-surface-3 text-gray-300'}>
+              {verdict}
+            </Pill>
+            {data.leader && <span className="text-[10px] text-gray-400">leader: {data.leader}</span>}
+            <span className="text-[10px] text-gray-500 ml-auto mono">Δ {data.diff}%</span>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+/* ── Session CVD sparkline ──────────────────────────────────────────── */
+
+function CVDCard({ data }) {
+  const pts = (data || []).map((r) => r.cvd);
+  const last = pts.length ? pts[pts.length - 1] : null;
+  const up = (last || 0) >= 0;
+  return (
+    <div className="rounded-lg border border-surface-3 bg-surface-2/40 p-3">
+      <div className="text-[10px] uppercase tracking-wider text-gray-500 font-bold flex items-center gap-1.5">
+        <Activity className="w-3 h-3" />Session CVD
+      </div>
+      {pts.length < 2 ? <div className="text-[11px] text-gray-500 italic mt-1">no intraday bars yet</div> : (
+        <>
+          <div className="flex items-baseline gap-2 mt-1">
+            <div className={`mono text-xl font-black ${up ? 'text-emerald-300' : 'text-red-300'}`}>
+              {up ? '+' : ''}{fmtNum(last, 2)}
+            </div>
+            <div className="text-[10px] text-gray-500">cumulative volume delta</div>
+          </div>
+          <div className="mt-1">
+            <Sparkline values={pts} w={220} h={34} stroke={up ? '#10b981' : '#ef4444'}
+              fill={up ? '#10b981' : '#ef4444'} />
+          </div>
+          <div className="text-[9.5px] text-gray-500 mt-1">Positive = buyer-dominant session · Negative = seller-dominant</div>
+        </>
+      )}
+    </div>
+  );
+}
+
+/* ── Position sizer — localStorage-only ─────────────────────────────── */
+
+function PositionSizer({ rec, index }) {
+  const [capital, setCapital] = useState(() => {
+    try { return Number(localStorage.getItem('qf.sizer.capital')) || 100000; } catch { return 100000; }
+  });
+  const [riskPct, setRiskPct] = useState(() => {
+    try { return Number(localStorage.getItem('qf.sizer.risk_pct')) || 1; } catch { return 1; }
+  });
+  useEffect(() => { try { localStorage.setItem('qf.sizer.capital', String(capital)); } catch {} }, [capital]);
+  useEffect(() => { try { localStorage.setItem('qf.sizer.risk_pct', String(riskPct)); } catch {} }, [riskPct]);
+
+  // Resolve SL per unit from the primary side, if any
+  const primary = rec?.sides?.[rec?.primary_side];
+  const slOpt = primary?.sl_opt_pts;
+  const lotSize = primary?.greeks?.lot_size;
+  const maxLossInr = Math.max(1, (Number(capital) || 0) * (Number(riskPct) || 0) / 100);
+  let maxUnits = null, maxLots = null, lossAtMax = null;
+  if (slOpt && lotSize) {
+    maxUnits = Math.floor(maxLossInr / slOpt);
+    maxLots = Math.floor(maxUnits / lotSize);
+    lossAtMax = Math.round((maxLots || 0) * lotSize * slOpt);
+  }
+
+  return (
+    <div className="rounded-lg border border-surface-3 bg-surface-2/40 px-3 py-2 flex flex-wrap items-center gap-3 text-[11.5px]">
+      <span className="flex items-center gap-1.5 text-[11px] font-bold text-white uppercase tracking-wider">
+        <Target className="w-3.5 h-3.5 text-brand-300" />
+        Position Sizer
+      </span>
+      <label className="flex items-center gap-1.5">
+        <span className="text-[10px] text-gray-500 uppercase">capital ₹</span>
+        <input type="number" min={1000} step={10000} value={capital}
+          onChange={(e) => setCapital(Number(e.target.value))}
+          className="bg-surface-1 border border-surface-3 rounded px-2 py-0.5 w-28 mono text-right text-gray-200 text-[11px]" />
+      </label>
+      <label className="flex items-center gap-1.5">
+        <span className="text-[10px] text-gray-500 uppercase">risk %</span>
+        <input type="number" min={0.1} max={10} step={0.1} value={riskPct}
+          onChange={(e) => setRiskPct(Number(e.target.value))}
+          className="bg-surface-1 border border-surface-3 rounded px-2 py-0.5 w-16 mono text-right text-gray-200 text-[11px]" />
+      </label>
+      <span className="text-[10px] text-gray-500">
+        max loss {fmtRupee(maxLossInr)}
+      </span>
+      <div className="ml-auto">
+        {maxLots != null && maxLots > 0 && slOpt ? (
+          <div className="flex items-center gap-2">
+            <Pill cls="bg-emerald-500/15 text-emerald-300">
+              Max {maxLots} lot{maxLots > 1 ? 's' : ''} ({maxLots * lotSize} qty)
+            </Pill>
+            <span className="text-[10px] text-gray-500">risk if SL hits: {fmtRupee(lossAtMax)}</span>
+          </div>
+        ) : rec?.verdict !== 'TRADE' ? (
+          <span className="text-[10px] text-gray-500 italic">no armed call — nothing to size</span>
+        ) : (
+          <span className="text-[10px] text-gray-500 italic">no lot size / SL data</span>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/* ── Intraday Levels — VWAP / ORB / PDH-PDL-PDC ─────────────────────── */
+
+function IntradayLevelsCard({ data, spot }) {
+  if (!data || data.ok === false) {
+    return (
+      <div className="card !p-3">
+        <div className="text-[12px] font-bold text-white mb-1 flex items-center gap-1.5">
+          <Compass className="w-3.5 h-3.5 text-brand-300" />Intraday Levels
+        </div>
+        <div className="text-[11px] text-gray-500 italic">
+          {data?.vwap?.why || data?.why || 'intraday bars not available yet today'}
+        </div>
+      </div>
+    );
+  }
+  const v = data.vwap || {};
+  const o = data.orb || {};
+  const p = data.prev_day || {};
+  const Row = ({ label, level, cls = 'text-gray-200' }) => {
+    if (!isNum(level)) return null;
+    const dist = isNum(spot) ? spot - level : null;
+    return (
+      <div className="flex items-center justify-between gap-2 py-0.5 border-b border-surface-3/50 last:border-0">
+        <span className="text-[10.5px] text-gray-500 uppercase tracking-wider w-20">{label}</span>
+        <span className={`mono text-[11.5px] font-semibold ${cls}`}>{fmtNum(level, 2)}</span>
+        {dist != null && (
+          <span className={`mono text-[10px] w-16 text-right ${dist >= 0 ? 'text-emerald-400/70' : 'text-red-400/70'}`}>
+            {dist >= 0 ? '+' : ''}{dist.toFixed(1)}
+          </span>
+        )}
+      </div>
+    );
+  };
+  return (
+    <div className="card !p-3">
+      <div className="text-[12px] font-bold text-white mb-2 flex items-center gap-1.5">
+        <Compass className="w-3.5 h-3.5 text-brand-300" />Intraday Levels
+        {v.proxy && <Pill cls="bg-amber-500/15 text-amber-300">RANGE PROXY</Pill>}
+      </div>
+      <div className="grid gap-2 sm:grid-cols-2">
+        <div>
+          <div className="text-[9.5px] uppercase tracking-wider text-brand-300/70 mb-1">VWAP</div>
+          <Row label="VWAP"   level={v.vwap}   cls="text-brand-300" />
+          <Row label="+1σ"    level={v.upper}  cls="text-emerald-300/80" />
+          <Row label="−1σ"    level={v.lower}  cls="text-red-300/80" />
+          <Row label="+2σ"    level={v.upper2} cls="text-emerald-300/60" />
+          <Row label="−2σ"    level={v.lower2} cls="text-red-300/60" />
+        </div>
+        <div>
+          <div className="text-[9.5px] uppercase tracking-wider text-amber-300/70 mb-1">
+            ORB ({o.minutes}m)
+            {o.broken && <Pill cls={`ml-1 ${o.broken === 'up' ? 'bg-emerald-500/15 text-emerald-300' : o.broken === 'down' ? 'bg-red-500/15 text-red-300' : 'bg-amber-500/15 text-amber-300'}`}>broke {o.broken}</Pill>}
+          </div>
+          <Row label="ORB Hi" level={o.high} cls="text-emerald-300" />
+          <Row label="ORB Lo" level={o.low}  cls="text-red-300" />
+          <div className="text-[9.5px] uppercase tracking-wider text-gray-400 mt-2 mb-1">
+            Prev Day {p.date ? `· ${p.date}` : ''}
+          </div>
+          <Row label="PDH"    level={p.pdh} cls="text-emerald-300" />
+          <Row label="PDL"    level={p.pdl} cls="text-red-300" />
+          <Row label="PDC"    level={p.pdc} cls="text-gray-200" />
+          <Row label="PDV"    level={p.pdv} cls="text-brand-300/80" />
+        </div>
+      </div>
+      <div className="text-[9.5px] text-gray-500 mt-2">
+        Distance column shows spot − level. Positive = spot above; negative = spot below.
+      </div>
+    </div>
+  );
+}
+
+/* ── OI Pulse — 4-quadrant interpretation ───────────────────────────── */
+
+const ACTION_CLS = {
+  SHORT_COVER:  { bg: 'bg-emerald-500/15 text-emerald-300', hint: 'bullish' },
+  FRESH_SHORT:  { bg: 'bg-red-500/15 text-red-300',         hint: 'bearish' },
+  LONG_BUILDUP: { bg: 'bg-brand-500/15 text-brand-300',     hint: 'mild bull' },
+  LONG_UNWIND:  { bg: 'bg-amber-500/15 text-amber-300',     hint: 'mild bear' },
+};
+
+function OIPulseCard({ data }) {
+  if (!data || data.ok === false) {
+    return (
+      <div className="card !p-3">
+        <div className="text-[12px] font-bold text-white mb-1 flex items-center gap-1.5">
+          <Zap className="w-3.5 h-3.5 text-brand-300" />OI Pulse
+        </div>
+        <div className="text-[11px] text-gray-500 italic">{data?.why || 'chain unavailable'}</div>
+      </div>
+    );
+  }
+  const ce = data.ce_actions || [];
+  const pe = data.pe_actions || [];
+  const posture = data.posture || {};
+  const postureCls = /BULLISH/.test(posture.verdict) ? 'bg-emerald-500/15 text-emerald-300'
+                   : /BEARISH/.test(posture.verdict) ? 'bg-red-500/15 text-red-300'
+                   : /RANGE/.test(posture.verdict) ? 'bg-amber-500/15 text-amber-300'
+                   : /VOLATILE/.test(posture.verdict) ? 'bg-brand-500/15 text-brand-300'
+                   : 'bg-surface-3 text-gray-300';
+  const fmtOI = (v) => {
+    const n = Math.abs(Number(v) || 0);
+    if (n >= 1e7) return `${(n / 1e7).toFixed(1)}Cr`;
+    if (n >= 1e5) return `${(n / 1e5).toFixed(1)}L`;
+    if (n >= 1e3) return `${(n / 1e3).toFixed(0)}K`;
+    return String(Math.round(n));
+  };
+  const Row = ({ r }) => {
+    const act = ACTION_CLS[r.action] || {};
+    const sign = r.oi_chg >= 0 ? '+' : '−';
+    return (
+      <div className="flex items-center gap-2 py-0.5 text-[11px]" title={r.meaning}>
+        <span className="mono text-gray-200 w-14">{r.strike}</span>
+        <Pill cls={act.bg}>{r.action.replace('_', ' ')}</Pill>
+        <span className={`mono text-[10.5px] w-16 text-right ${r.oi_chg >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
+          {sign}{fmtOI(r.oi_chg)}
+        </span>
+        <span className="text-[10px] text-gray-500 ml-auto truncate">{act.hint}</span>
+      </div>
+    );
+  };
+  return (
+    <div className="card !p-3">
+      <div className="flex items-center gap-2 mb-2 flex-wrap">
+        <Zap className="w-3.5 h-3.5 text-brand-300" />
+        <span className="text-[12px] font-bold text-white">OI Pulse — writer posture</span>
+        <Pill cls={postureCls}>{posture.verdict}</Pill>
+      </div>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <div>
+          <div className="text-[9.5px] uppercase tracking-wider text-red-300/70 mb-1">CE strikes</div>
+          {ce.length === 0 ? <div className="text-[11px] text-gray-500 italic">no CE OI change</div>
+            : ce.map((r, i) => <Row key={`ce-${i}`} r={r} />)}
+        </div>
+        <div>
+          <div className="text-[9.5px] uppercase tracking-wider text-emerald-300/70 mb-1">PE strikes</div>
+          {pe.length === 0 ? <div className="text-[11px] text-gray-500 italic">no PE OI change</div>
+            : pe.map((r, i) => <Row key={`pe-${i}`} r={r} />)}
+        </div>
+      </div>
+      <div className="text-[9.5px] text-gray-500 mt-2 leading-snug">
+        FRESH SHORT = new writers (bearish for that strike). SHORT COVER = writers buying back (bullish).
+        LONG BUILDUP / UNWIND = holders adding / exiting. Hover a row for the full read.
+      </div>
+    </div>
+  );
+}
+
+/* ── Dual-side panel — CE + PE always visible ───────────────────────── */
+
+function DualSidePanel({ rec, index, confHist = { CE: [], PE: [] } }) {
+  const sides = rec?.sides || null;
+  const primary = rec?.primary_side || null;
+
+  // Legacy fallback: if backend returned a single-side payload (pre-upgrade),
+  // render it with the old TradePanel/WaitPanel code.
+  if (!sides) {
+    return rec?.verdict === 'TRADE' ? <TradePanel rec={rec} /> : <WaitPanel rec={rec} />;
+  }
+
+  return (
+    <div>
+      {/* Header strip: bias + session state */}
+      <div className="flex flex-wrap items-center gap-2 mb-2 text-[11px]">
+        <span className="text-gray-500 uppercase tracking-wider text-[9.5px]">Bias:</span>
+        <Pill cls={rec.bias === 'bullish' ? 'bg-emerald-500/15 text-emerald-300' : rec.bias === 'bearish' ? 'bg-red-500/15 text-red-300' : 'bg-surface-3 text-gray-300'}>
+          {String(rec.bias || 'neutral').toUpperCase()} · {rec.score > 0 ? '+' : ''}{rec.score || 0}
+        </Pill>
+        {rec.expected_low != null && rec.expected_high != null && (
+          <Pill cls="bg-brand-500/10 text-brand-300">
+            range {rec.expected_low}–{rec.expected_high}
+          </Pill>
+        )}
+        {(rec.factors || []).slice(0, 4).map((f, i) => <Pill key={i}>{f}</Pill>)}
+        <span className="ml-auto text-[10px] text-gray-500">
+          {primary
+            ? <>Acting on <span className={`font-bold ${primary === 'CE' ? 'text-emerald-300' : 'text-red-300'}`}>{primary}</span></>
+            : rec.reason || 'No side armed'}
+        </span>
+      </div>
+
+      {/* Two side cards */}
+      <div className="grid gap-3 md:grid-cols-2">
+        <SideCard side={sides.CE} index={index} primary={primary === 'CE'}
+                  confHistory={confHist.CE || []} spot={rec.spot} expHigh={rec.expected_high} expLow={rec.expected_low} />
+        <SideCard side={sides.PE} index={index} primary={primary === 'PE'}
+                  confHistory={confHist.PE || []} spot={rec.spot} expHigh={rec.expected_high} expLow={rec.expected_low} />
+      </div>
+
+      <div className="mt-2 text-[10px] text-gray-500 leading-snug">
+        Both sides evaluated independently every tick. The side with the highest ARMED confidence is tracked as today's
+        paper position; when sentiment flips the other side automatically takes over. No broker order is placed.
+      </div>
+    </div>
+  );
+}
+
+function SideCard({ side, index, primary, confHistory = [], spot, expHigh, expLow }) {
+  if (!side) return null;
+  const isCE = side.direction === 'CE';
+  const status = side.status || 'INVALID';
+  const statusCls = {
+    ARMED:   'bg-emerald-500/20 text-emerald-200',
+    WATCH:   'bg-brand-500/20 text-brand-300',
+    WEAK:    'bg-red-500/15 text-red-300',
+    INVALID: 'bg-surface-3 text-gray-400',
+  }[status];
+  const borderCls = primary
+    ? (isCE ? 'border-emerald-500/60 shadow-[0_0_24px_rgba(16,185,129,0.15)]'
+            : 'border-red-500/60 shadow-[0_0_24px_rgba(239,68,68,0.15)]')
+    : 'border-surface-3';
+  const bgCls = primary
+    ? (isCE ? 'bg-emerald-500/[0.04]' : 'bg-red-500/[0.04]')
+    : 'bg-surface-2/40';
+  const dirColor = isCE ? 'text-emerald-300' : 'text-red-300';
+
+  return (
+    <div className={`rounded-lg border ${borderCls} ${bgCls} p-2.5`}>
+      {/* Side header */}
+      <div className="flex items-center gap-2 flex-wrap">
+        {isCE ? <TrendingUp className="w-4 h-4 text-emerald-300" />
+              : <TrendingDown className="w-4 h-4 text-red-300" />}
+        <span className={`text-[12px] font-black ${dirColor}`}>{side.direction}</span>
+        <Pill cls={statusCls}>{status}</Pill>
+        {primary && <Pill cls="bg-amber-500/20 text-amber-200">PRIMARY</Pill>}
+        <span className="ml-auto text-[10px] text-gray-500">
+          δ≈{side.delta_est}
+        </span>
+      </div>
+
+      {/* Confidence meter + history sparkline */}
+      <div className="mt-1.5 mb-2">
+        <div className="flex items-center justify-between text-[9.5px] uppercase tracking-wider text-gray-500">
+          <span>confidence</span>
+          <span className="mono text-gray-300 font-bold">{side.confidence}%</span>
+        </div>
+        <div className="mt-0.5 h-1.5 rounded bg-surface-3 overflow-hidden">
+          <div className={`h-full ${status === 'ARMED' ? 'bg-emerald-500' : status === 'WATCH' ? 'bg-brand-500' : status === 'WEAK' ? 'bg-red-500' : 'bg-gray-500'}`}
+               style={{ width: `${Math.max(2, side.confidence)}%` }} />
+        </div>
+        {confHistory.length >= 2 && (
+          <div className="mt-1 flex items-center gap-2">
+            <Sparkline values={confHistory}
+              stroke={status === 'ARMED' ? '#10b981' : status === 'WATCH' ? '#60a5fa' : status === 'WEAK' ? '#ef4444' : '#6b7280'}
+              fill={status === 'ARMED' ? '#10b981' : status === 'WATCH' ? '#60a5fa' : '#ef4444'}
+              w={120} h={18} />
+            <span className="text-[9.5px] text-gray-500">
+              {confHistory.length} pts
+              {confHistory.length >= 2 && (() => {
+                const d = confHistory[confHistory.length - 1] - confHistory[0];
+                return <span className={`ml-1 mono ${d >= 0 ? 'text-emerald-400/70' : 'text-red-400/70'}`}>({d >= 0 ? '+' : ''}{d})</span>;
+              })()}
+            </span>
+          </div>
+        )}
+      </div>
+
+      {/* Headline buy line */}
+      <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+        <span className="text-[13px] font-bold text-gray-100">
+          <span className="mono">{index}</span> <span className={`mono ${dirColor}`}>{side.strike} {side.direction}</span>
+        </span>
+        {side.premium != null && (
+          <span className="mono text-[12px] text-white font-bold">@ ₹{side.premium}</span>
+        )}
+        <span className="text-[10px] text-gray-500">
+          ({side.moneyness}{side.dte != null && ` · ${side.dte}d`})
+        </span>
+      </div>
+
+      {/* Entry / SL / TGT / R:R — compact grid */}
+      <div className="mt-2 grid grid-cols-2 gap-1.5 text-[11px]">
+        <MiniTile label="ENTRY" value={<span className="text-gray-200">{side.entry_trigger}</span>}
+                  sub={side.trigger_broken ? <span className="text-emerald-300">broken ✓</span>
+                       : side.distance_pts != null ? `${side.distance_pts} pts from here` : null} />
+        <MiniTile label="R:R" value={side.rr != null ? <span className="mono text-white font-bold">1:{side.rr}</span> : '—'}
+                  tone={side.rr != null ? (side.rr >= 1.5 ? 'emerald' : side.rr >= 1 ? 'amber' : 'red') : 'gray'} />
+        <MiniTile label="STOP"
+                  value={<span className="mono">
+                    {side.sl_premium != null ? `₹${side.sl_premium}` : '—'}
+                    {side.sl_opt_pts != null && <span className="text-gray-500"> · −{side.sl_opt_pts}</span>}
+                  </span>}
+                  sub={side.sl_index != null ? `idx ${side.sl_index}` : null} />
+        <MiniTile label="TARGET"
+                  value={<span className="mono">
+                    {side.tgt_premium != null ? `₹${side.tgt_premium}` : '—'}
+                    {side.tgt_opt_pts != null && <span className="text-gray-500"> · +{side.tgt_opt_pts}</span>}
+                  </span>}
+                  sub={side.tgt_index != null ? `idx ${side.tgt_index}` : null} />
+      </div>
+
+      {/* Greeks row — delta / gamma / theta burn / vega */}
+      {side.greeks?.ok && (
+        <div className="mt-2 grid grid-cols-4 gap-1.5 text-[11px]">
+          <MiniTile label="δ DELTA" value={<span className="mono text-gray-100">{side.greeks.delta}</span>}
+                    sub="per ₹1 spot" />
+          <MiniTile label="γ GAMMA" value={<span className="mono text-gray-100">{side.greeks.gamma}</span>}
+                    sub="δ change rate" />
+          <MiniTile label="θ THETA / HR"
+                    value={<span className={`mono font-bold ${side.greeks.theta_burn_inr_per_hour >= 300 ? 'text-red-300' : side.greeks.theta_burn_inr_per_hour >= 100 ? 'text-amber-300' : 'text-emerald-300'}`}>
+                      {side.greeks.theta_burn_inr_per_hour != null
+                        ? `−₹${side.greeks.theta_burn_inr_per_hour}`
+                        : `${side.greeks.theta_per_hour}`}
+                    </span>}
+                    sub={side.greeks.theta_burn_inr_per_hour != null
+                         ? `per lot · IV ${(side.greeks.iv * 100).toFixed(1)}%`
+                         : `${(side.greeks.iv * 100).toFixed(1)}% IV`}
+                    tone={side.greeks.theta_burn_inr_per_hour >= 300 ? 'red' : side.greeks.theta_burn_inr_per_hour >= 100 ? 'amber' : 'gray'} />
+          <MiniTile label="ν VEGA" value={<span className="mono text-gray-100">{side.greeks.vega}</span>}
+                    sub="per 1% IV" />
+        </div>
+      )}
+
+      {/* Payoff curve on the primary side */}
+      {primary && side.greeks?.ok && side.premium != null && spot != null && (
+        <PayoffCurve side={side} spot={spot} expHigh={expHigh} expLow={expLow} />
+      )}
+
+      {/* Reasons + Blockers */}
+      {(side.reasons?.length > 0 || side.blockers?.length > 0) && (
+        <div className="mt-2 space-y-1">
+          {side.reasons?.length > 0 && (
+            <div className="flex items-start gap-1.5 flex-wrap">
+              <span className="text-[9.5px] uppercase tracking-wider text-emerald-400/70 mt-0.5">pro:</span>
+              {side.reasons.map((r, i) => <Pill key={i} cls="bg-emerald-500/10 text-emerald-300/90">{r}</Pill>)}
+            </div>
+          )}
+          {side.blockers?.length > 0 && (
+            <div className="flex items-start gap-1.5 flex-wrap">
+              <span className="text-[9.5px] uppercase tracking-wider text-red-400/70 mt-0.5">con:</span>
+              {side.blockers.map((r, i) => <Pill key={i} cls="bg-red-500/10 text-red-300/90">{r}</Pill>)}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * PayoffCurve — tiny SVG curve of premium as spot moves.
+ * Second-order approximation: P(s') = P + δ·(s'-s) + ½γ·(s'-s)²
+ * Marks: entry (dashed), SL premium (red), TGT premium (green), trigger (dashed).
+ */
+function PayoffCurve({ side, spot, expHigh, expLow }) {
+  const greeks = side.greeks || {};
+  const delta = Number(greeks.delta || 0);
+  const gamma = Number(greeks.gamma || 0);
+  const entryPx = Number(side.premium || 0);
+  // Span: ±1.1× expected move when available, else ±0.8% of spot
+  const emHi = isNum(expHigh) ? Number(expHigh) : spot * 1.008;
+  const emLo = isNum(expLow) ? Number(expLow) : spot * 0.992;
+  const halfRange = Math.max(emHi - spot, spot - emLo) * 1.1;
+  const sLo = spot - halfRange;
+  const sHi = spot + halfRange;
+
+  const N = 41;
+  const pts = Array.from({ length: N }, (_, i) => {
+    const s = sLo + ((sHi - sLo) * i) / (N - 1);
+    const dS = s - spot;
+    const p = Math.max(0, entryPx + delta * dS + 0.5 * gamma * dS * dS);
+    return [s, p];
+  });
+
+  const w = 300, h = 90, padL = 28, padR = 8, padT = 6, padB = 16;
+  const chartW = w - padL - padR;
+  const chartH = h - padT - padB;
+  const xs = pts.map(([s]) => s);
+  const ys = pts.map(([, p]) => p);
+  const sMin = Math.min(...xs), sMax = Math.max(...xs);
+  const pMin = Math.min(...ys), pMax = Math.max(...ys);
+  const span = Math.max(1, pMax - pMin);
+  const xSc = (s) => padL + ((s - sMin) / (sMax - sMin)) * chartW;
+  const ySc = (p) => padT + (1 - (p - pMin) / span) * chartH;
+  const d = pts.map(([s, p], i) => `${i === 0 ? 'M' : 'L'}${xSc(s).toFixed(1)},${ySc(p).toFixed(1)}`).join(' ');
+  const areaD = `${d} L${xSc(sMax).toFixed(1)},${h - padB} L${xSc(sMin).toFixed(1)},${h - padB} Z`;
+
+  const isCE = side.direction === 'CE';
+  const color = isCE ? '#10b981' : '#ef4444';
+  const slPx = Number(side.sl_premium || 0);
+  const tgtPx = Number(side.tgt_premium || 0);
+  const trigger = Number(side.trigger_level || 0);
+
+  return (
+    <div className="mt-2 rounded border border-surface-3 bg-surface-1/50 p-2">
+      <div className="flex items-center justify-between text-[9.5px] uppercase tracking-wider text-gray-500 mb-0.5">
+        <span>payoff curve · spot vs premium</span>
+        <span className="mono text-gray-400">entry ₹{entryPx} · δ{delta} γ{greeks.gamma}</span>
+      </div>
+      <svg width="100%" height={h} viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none">
+        <path d={areaD} fill={color} opacity="0.1" />
+        <path d={d} fill="none" stroke={color} strokeWidth="1.5" />
+        {/* current spot line */}
+        <line x1={xSc(spot)} x2={xSc(spot)} y1={padT} y2={h - padB}
+              stroke="#60a5fa" strokeDasharray="3 3" strokeWidth="1" />
+        <text x={xSc(spot) + 3} y={padT + 8} fontSize="8.5" fill="#60a5fa">spot {spot.toFixed(0)}</text>
+        {/* entry premium line */}
+        <line x1={padL} x2={w - padR} y1={ySc(entryPx)} y2={ySc(entryPx)}
+              stroke="#6b7280" strokeDasharray="2 2" strokeWidth="0.8" />
+        <text x={padL - 4} y={ySc(entryPx) + 3} fontSize="8" fill="#9ca3af" textAnchor="end">₹{entryPx}</text>
+        {/* SL line */}
+        {slPx > 0 && (
+          <>
+            <line x1={padL} x2={w - padR} y1={ySc(slPx)} y2={ySc(slPx)}
+                  stroke="#ef4444" strokeDasharray="4 2" strokeWidth="0.8" opacity="0.8" />
+            <text x={w - padR} y={ySc(slPx) - 2} fontSize="8" fill="#f87171" textAnchor="end">SL ₹{slPx}</text>
+          </>
+        )}
+        {/* TGT line */}
+        {tgtPx > 0 && (
+          <>
+            <line x1={padL} x2={w - padR} y1={ySc(tgtPx)} y2={ySc(tgtPx)}
+                  stroke="#10b981" strokeDasharray="4 2" strokeWidth="0.8" opacity="0.8" />
+            <text x={w - padR} y={ySc(tgtPx) - 2} fontSize="8" fill="#6ee7b7" textAnchor="end">TGT ₹{tgtPx}</text>
+          </>
+        )}
+        {/* trigger level */}
+        {trigger > 0 && trigger >= sMin && trigger <= sMax && (
+          <line x1={xSc(trigger)} x2={xSc(trigger)} y1={padT} y2={h - padB}
+                stroke="#f59e0b" strokeDasharray="2 3" strokeWidth="0.8" opacity="0.7" />
+        )}
+        {/* x-axis labels */}
+        <text x={padL} y={h - 2} fontSize="8" fill="#6b7280">{sMin.toFixed(0)}</text>
+        <text x={w - padR} y={h - 2} fontSize="8" fill="#6b7280" textAnchor="end">{sMax.toFixed(0)}</text>
+      </svg>
+      <div className="text-[9px] text-gray-500 mt-1">
+        Payoff is a 2nd-order approximation using δ + γ. Actual broker premium will differ by vega/theta drift.
+      </div>
+    </div>
+  );
+}
+
+function MiniTile({ label, value, sub, tone: t }) {
+  const bg = {
+    emerald: 'border-emerald-500/30 bg-emerald-500/[0.03]',
+    red:     'border-red-500/30 bg-red-500/[0.03]',
+    amber:   'border-amber-500/30 bg-amber-500/[0.03]',
+    gray:    'border-surface-3 bg-surface-1/50',
+  }[t || 'gray'];
+  return (
+    <div className={`rounded border px-2 py-1 ${bg}`}>
+      <div className="text-[9px] uppercase tracking-[0.18em] text-gray-500 font-bold">{label}</div>
+      <div className="text-[11px] mt-0.5">{value}</div>
+      {sub && <div className="text-[9.5px] text-gray-500 mt-0.5">{sub}</div>}
+    </div>
+  );
+}
+
+/* ── Today's Calls — paper-tracked table ─────────────────────────────── */
+
+function TodaysCalls({ index, data, reload }) {
+  const [busy, setBusy] = useState(false);
+  const rows = data?.rows || [];
+  const totals = data?.totals || null;
+
+  const markEod = async () => {
+    if (!window.confirm(`Close any still-open ${index} paper calls as EOD?`)) return;
+    setBusy(true);
+    try { await api.kalAajMarkEod({ index }); await reload(); }
+    finally { setBusy(false); }
+  };
+
+  return (
+    <div className="card !p-3">
+      <div className="flex items-center gap-2 mb-2 flex-wrap">
+        <Trophy className="w-3.5 h-3.5 text-amber-300" />
+        <span className="text-[12px] font-bold text-white">Today's Calls — paper-tracked</span>
+        {totals && (
+          <>
+            <Pill cls="bg-surface-3 text-gray-300">{totals.count} total</Pill>
+            <Pill cls="bg-emerald-500/15 text-emerald-300">{totals.wins} WIN</Pill>
+            <Pill cls="bg-red-500/15 text-red-300">{totals.losses} LOSS</Pill>
+            {totals.flipped > 0 && <Pill cls="bg-amber-500/15 text-amber-300">{totals.flipped} flipped</Pill>}
+            {totals.open > 0 && <Pill cls="bg-brand-500/15 text-brand-300">{totals.open} open</Pill>}
+            <span className={`ml-1 mono text-[11px] font-bold ${tone(totals.net_premium_pts)}`}>
+              Net {(totals.net_premium_pts || 0) >= 0 ? '+' : ''}{fmtNum(totals.net_premium_pts, 2)} opt pts
+            </span>
+          </>
+        )}
+        <div className="ml-auto flex items-center gap-2">
+          <button onClick={reload} disabled={busy} className="btn-secondary !py-0.5 !px-2 text-[10px]">
+            <RefreshCw className={`w-3 h-3 inline mr-1 ${busy ? 'animate-spin' : ''}`} />reload
+          </button>
+          <button onClick={() => exportCSV(rows, index)} disabled={rows.length === 0}
+                  className="btn-secondary !py-0.5 !px-2 text-[10px]" title="Download today's paper calls as CSV">
+            <Download className="w-3 h-3 inline mr-1" />CSV
+          </button>
+          <button onClick={markEod} disabled={busy || !totals?.open} className="btn-secondary !py-0.5 !px-2 text-[10px]"
+                  title="Close any still-open paper call as EOD">
+            mark EOD
+          </button>
+        </div>
+      </div>
+
+      {rows.length === 0 ? (
+        <div className="text-[11.5px] text-gray-500 italic">
+          No paper calls logged today yet. The first TRADE call of the day will appear here automatically.
+        </div>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full text-[11.5px]">
+            <thead className="text-[9.5px] uppercase tracking-wider text-gray-500">
+              <tr className="border-b border-surface-3">
+                <th className="text-left px-1.5 py-1">Open</th>
+                <th className="text-left px-1.5 py-1">Call</th>
+                <th className="text-right px-1.5 py-1">Buy@</th>
+                <th className="text-right px-1.5 py-1">SL</th>
+                <th className="text-right px-1.5 py-1">TGT</th>
+                <th className="text-right px-1.5 py-1">Last</th>
+                <th className="text-right px-1.5 py-1">Peak / Trough</th>
+                <th className="text-right px-1.5 py-1">Net pts</th>
+                <th className="text-left px-1.5 py-1">Result</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((r) => (
+                <tr key={r.id} className="border-b border-surface-3/50">
+                  <td className="mono text-gray-400 px-1.5 py-1">
+                    {r.opened_at ? new Date(r.opened_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '—'}
+                  </td>
+                  <td className="px-1.5 py-1">
+                    <span className={`mono font-bold ${r.direction === 'CE' ? 'text-emerald-300' : 'text-red-300'}`}>
+                      {r.strike} {r.direction}
+                    </span>
+                    <span className="text-[10px] text-gray-500 ml-1">{r.moneyness}</span>
+                  </td>
+                  <td className="mono text-right text-gray-200 px-1.5 py-1">{isNum(r.entry_premium) ? fmtNum(r.entry_premium, 2) : '—'}</td>
+                  <td className="mono text-right text-red-300/80 px-1.5 py-1">{isNum(r.sl_premium) ? fmtNum(r.sl_premium, 2) : '—'}</td>
+                  <td className="mono text-right text-emerald-300/80 px-1.5 py-1">{isNum(r.tgt_premium) ? fmtNum(r.tgt_premium, 2) : '—'}</td>
+                  <td className="mono text-right text-gray-100 px-1.5 py-1">{isNum(r.last_premium) ? fmtNum(r.last_premium, 2) : '—'}</td>
+                  <td className="mono text-right text-[10px] text-gray-500 px-1.5 py-1">
+                    {isNum(r.peak_premium) ? fmtNum(r.peak_premium, 2) : '—'} / {isNum(r.trough_premium) ? fmtNum(r.trough_premium, 2) : '—'}
+                  </td>
+                  <td className={`mono text-right px-1.5 py-1 ${tone(r.net_premium_pts)}`}>
+                    {isNum(r.net_premium_pts) ? ((r.net_premium_pts >= 0 ? '+' : '') + fmtNum(r.net_premium_pts, 2)) : '—'}
+                  </td>
+                  <td className="px-1.5 py-1">
+                    <Pill cls={
+                      r.result === 'WIN' ? 'bg-emerald-500/15 text-emerald-300' :
+                      r.result === 'LOSS' ? 'bg-red-500/15 text-red-300' :
+                      r.result === 'FLIPPED' ? 'bg-amber-500/15 text-amber-300' :
+                      r.result === 'EOD' ? 'bg-surface-3 text-gray-300' :
+                      'bg-brand-500/15 text-brand-300'}>
+                      {r.result}
+                    </Pill>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      <div className="text-[10px] text-gray-500 mt-2 leading-snug">
+        Paper-tracked only — no broker orders are placed from X-Ray 2.0. Net points are per unit of premium
+        (not rupees); multiply by your lot size to estimate rupee impact.
+      </div>
+    </div>
+  );
+}
+
+function WaitPanel({ rec }) {
+  return (
+    <div className="flex items-start gap-2 text-[12px]">
+      <ShieldAlert className="w-4 h-4 text-amber-300 mt-0.5 shrink-0" />
+      <div>
+        <div className="text-amber-200 font-semibold">No trade — {rec.reason}</div>
+        {rec.factors?.length > 0 && (
+          <div className="mt-1 flex flex-wrap gap-1">
+            {rec.factors.map((f, i) => <Pill key={i}>{f}</Pill>)}
+          </div>
+        )}
+        {rec.blackout && (
+          <div className="mt-1 text-[11px] text-amber-400">
+            Event: {rec.blackout.label} · {rec.blackout.region} · in {rec.blackout.in_minutes} min
+          </div>
+        )}
+        {rec.session && rec.session.state !== 'live' && (
+          <div className="mt-1 text-[11px] text-gray-500">
+            Session: {rec.session.state}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function TradePanel({ rec }) {
+  const dirColor = rec.direction === 'CE' ? 'text-emerald-300' : 'text-red-300';
+  return (
+    <div>
+      {/* Big headline */}
+      <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+        <div className="text-[18px] font-black text-white">
+          BUY <span className="mono">{rec.index}</span>{' '}
+          <span className={`mono ${dirColor}`}>{rec.strike} {rec.direction}</span>
+        </div>
+        {rec.premium != null && (
+          <div className="mono text-[14px] text-gray-200 font-bold">
+            @ ₹<span className="text-white">{rec.premium}</span>
+          </div>
+        )}
+        <div className="text-[11px] text-gray-400 ml-1">
+          ({rec.moneyness}{rec.dte != null && ` · ${rec.dte}d`})
+        </div>
+      </div>
+
+      {/* Entry / SL / TGT / R:R grid */}
+      <div className="mt-2 grid gap-2 grid-cols-2 lg:grid-cols-4 text-[11.5px]">
+        <TrCard label="ENTRY" value={rec.entry_trigger}
+                sub={rec.distance_pts != null ? `${rec.distance_pts} pts from here` : null} />
+        <TrCard label="STOP LOSS"
+                value={<span className="mono">
+                  {rec.sl_premium != null ? `₹${rec.sl_premium}` : '—'}
+                  {rec.sl_opt_pts != null && <span className="text-gray-500"> · −{rec.sl_opt_pts} opt pts</span>}
+                </span>}
+                sub={rec.sl_index != null ? `idx @ ${rec.sl_index} (−${rec.sl_index_pts} pts)` : null} />
+        <TrCard label="TARGET"
+                value={<span className="mono">
+                  {rec.tgt_premium != null ? `₹${rec.tgt_premium}` : '—'}
+                  {rec.tgt_opt_pts != null && <span className="text-gray-500"> · +{rec.tgt_opt_pts} opt pts</span>}
+                </span>}
+                sub={rec.tgt_index != null ? `idx @ ${rec.tgt_index} (+${rec.tgt_index_pts} pts)` : null} />
+        <TrCard label="R:R"
+                value={rec.rr != null ? <span className="mono text-white font-bold">1 : {rec.rr}</span> : '—'}
+                sub={rec.rr != null ? (rec.rr >= 1.5 ? 'good' : rec.rr >= 1 ? 'fair' : 'thin') : null}
+                tone={rec.rr != null ? (rec.rr >= 1.5 ? 'emerald' : rec.rr >= 1 ? 'amber' : 'red') : 'gray'} />
+      </div>
+
+      {/* Why chips */}
+      {rec.factors?.length > 0 && (
+        <div className="mt-2 flex flex-wrap gap-1">
+          <span className="text-[10px] text-gray-500 uppercase tracking-wider">why:</span>
+          {rec.factors.map((f, i) => <Pill key={i}>{f}</Pill>)}
+          {rec.expected_low != null && rec.expected_high != null && (
+            <Pill cls="bg-brand-500/15 text-brand-300">range {rec.expected_low}–{rec.expected_high}</Pill>
+          )}
+          {rec.delta_est != null && (
+            <Pill cls="bg-surface-3 text-gray-400">δ≈{rec.delta_est}</Pill>
+          )}
+        </div>
+      )}
+
+      <div className="mt-2 text-[10px] text-gray-500 leading-snug">
+        Suggested only. Confirm the entry trigger with a 15-min close. Option SL/TGT use delta estimates;
+        the broker tracks greeks precisely. Not a buy/sell recommendation.
+      </div>
+    </div>
+  );
+}
+
+function TrCard({ label, value, sub, tone: t = 'gray' }) {
+  const toneBorder = {
+    emerald: 'border-emerald-500/40 bg-emerald-500/5',
+    red:     'border-red-500/40 bg-red-500/5',
+    amber:   'border-amber-500/40 bg-amber-500/5',
+    gray:    'border-surface-3 bg-surface-2/40',
+  }[t];
+  return (
+    <div className={`rounded border px-2 py-1.5 ${toneBorder}`}>
+      <div className="text-[9px] uppercase tracking-[0.18em] text-gray-500 font-bold">{label}</div>
+      <div className="text-[12px] text-gray-100 mt-0.5">{value}</div>
+      {sub && <div className="text-[10px] text-gray-500 mt-0.5">{sub}</div>}
+    </div>
+  );
+}
+
+/* ─────────────────────────────────────────────────────────────────────── */
 /*                            Card specifications                           */
 /* ─────────────────────────────────────────────────────────────────────── */
 
 function buildCards(s, ctx) {
+  // Cards are numbered in display order. Sections 07 and 11 of the original
+  // spec (SENSEX duplicates of 06 and 10) are gone — the index toggle at the
+  // top already switches the entire view, so sections 06 and 10 show the
+  // correct index without a second placeholder card.
   return [
     { n: '00', title: 'Cover', render: () => <CoverCard data={s.cover} index={ctx.index} snap={ctx.snap} /> },
     { n: '01', title: 'Report card — yesterday vs today', render: () => <ReportCard data={s.report_card} /> },
@@ -156,14 +1455,12 @@ function buildCards(s, ctx) {
     { n: '03', title: 'Global vs India', render: () => <GlobalsCard data={s.globals} /> },
     { n: '04', title: 'Technicals + fundamentals', render: () => <TechnicalsCard data={s.technicals} /> },
     { n: '05', title: 'Smart money / liquidity', render: () => <SmartMoneyCard data={s.smart_money} /> },
-    { n: '06', title: 'NIFTY option chain', render: () => <ChainCard data={s.chain} /> },
-    { n: '07', title: 'SENSEX option chain', render: () => <SensexChainCard /> },
-    { n: '08', title: 'Historical pattern stats — what happened next', render: () => <HistoricalCard data={s.historical} /> },
-    { n: '09', title: 'Risk radar — event timeline', render: () => <RiskRadarCard data={s.risk_radar} /> },
-    { n: '10', title: `${ctx.index} levels to watch`, render: () => <LevelsCard data={s.levels} /> },
-    { n: '11', title: 'SENSEX levels to watch + straddle range', render: () => <SensexLevelsCard /> },
-    { n: '12', title: 'Rules for expiry day', render: () => <ExpiryRulesCard data={s.expiry_rules} /> },
-    { n: '13', title: 'Poll — your call for tomorrow', render: () => <PollCard data={s.poll_default} index={ctx.index} tradingDate={ctx.snap?.trading_date} /> },
+    { n: '06', title: `${ctx.index} option chain`, render: () => <ChainCard data={s.chain} index={ctx.index} /> },
+    { n: '07', title: 'Historical pattern stats — what happened next', render: () => <HistoricalCard data={s.historical} /> },
+    { n: '08', title: 'Risk radar — event timeline', render: () => <RiskRadarCard data={s.risk_radar} /> },
+    { n: '09', title: `${ctx.index} levels to watch`, render: () => <LevelsCard data={s.levels} /> },
+    { n: '10', title: 'Rules for expiry day', render: () => <ExpiryRulesCard data={s.expiry_rules} /> },
+    { n: '11', title: 'Poll — your call for tomorrow', render: () => <PollCard data={s.poll_default} index={ctx.index} tradingDate={ctx.snap?.trading_date} /> },
   ];
 }
 
@@ -348,30 +1645,47 @@ function Fact({ label, value }) {
 /* ── 03 — Globals ────────────────────────────────────────────────────── */
 function GlobalsCard({ data }) {
   const ok = data?.ok;
+  const source = data?.source;
   return (
     <Section
       title={<span className="flex items-center gap-2"><SectionNo n="03" /><Globe className="w-3.5 h-3.5 text-brand-300" />Global vs India</span>}
-      tip="Manual source: DATA_DIR/kal_ka_setup/globals.json with [{name, close, change_pct}]. API source planned for Phase 2.">
+      tip="Live from Yahoo Finance (cached 5 min). Optional manual override via DATA_DIR/kal_ka_setup/globals.json.">
       {!ok ? <Empty why={data?.why} /> : (
-        <div className="space-y-1.5">
-          {(data.rows || []).map((r, i) => {
-            const pct = Number(r.change_pct || 0);
-            const neg = pct < 0;
-            return (
-              <div key={i} className="flex items-center gap-2 text-[11.5px]">
-                <span className="w-24 text-gray-400">{r.name}</span>
-                <div className="flex-1 bg-surface-3 rounded h-2 relative overflow-hidden">
-                  <div className={`absolute top-0 ${neg ? 'right-1/2' : 'left-1/2'} h-full`}
-                    style={{ width: `${Math.min(50, Math.abs(pct) * 10)}%`, background: neg ? '#ef4444' : '#10b981' }} />
-                  <div className="absolute left-1/2 top-0 bottom-0 w-px bg-surface-1" />
+        <>
+          <div className="text-[10px] text-gray-500 mb-1.5">
+            Source: <span className="mono text-gray-300">{source || 'manual'}</span>
+            {data.fetched != null && ` · ${data.fetched}/${data.total} fetched`}
+          </div>
+          <div className="space-y-1">
+            {(data.rows || []).filter((r) => r.ok !== false).map((r, i) => {
+              const pct = Number(r.change_pct || 0);
+              const neg = pct < 0;
+              return (
+                <div key={i} className="flex items-center gap-2 text-[11.5px]">
+                  <span className="w-24 text-gray-300 font-semibold truncate" title={r.symbol || ''}>{r.name}</span>
+                  <span className="mono text-gray-400 w-24 text-right tabular-nums">
+                    {isNum(r.close) ? fmtNum(r.close, 2) : '—'}
+                  </span>
+                  <div className="flex-1 bg-surface-3 rounded h-2 relative overflow-hidden">
+                    <div className={`absolute top-0 ${neg ? 'right-1/2' : 'left-1/2'} h-full`}
+                      style={{ width: `${Math.min(50, Math.abs(pct) * 10)}%`, background: neg ? '#ef4444' : '#10b981' }} />
+                    <div className="absolute left-1/2 top-0 bottom-0 w-px bg-surface-1" />
+                  </div>
+                  <span className={`mono text-[11px] font-bold w-16 text-right ${neg ? 'text-red-300' : 'text-emerald-300'}`}>
+                    {fmtSignedPct(pct / 100, 2)}
+                  </span>
                 </div>
-                <span className={`mono text-[11px] font-bold w-14 text-right ${neg ? 'text-red-300' : 'text-emerald-300'}`}>
-                  {fmtSignedPct(pct / 100, 2)}
-                </span>
+              );
+            })}
+            {(data.rows || []).filter((r) => r.ok === false).map((r, i) => (
+              <div key={`na-${i}`} className="flex items-center gap-2 text-[11px] text-gray-600 italic">
+                <span className="w-24 truncate">{r.name}</span>
+                <span className="text-gray-600">—</span>
+                <span className="ml-auto text-[10px]">feed unavailable</span>
               </div>
-            );
-          })}
-        </div>
+            ))}
+          </div>
+        </>
       )}
     </Section>
   );
@@ -382,11 +1696,21 @@ function TechnicalsCard({ data }) {
   const ok = data?.ok;
   const extras = data?.extras || {};
   const fii = data?.fii_dii || {};
+  // Which fundamentals tiles have real values — render only those, else one
+  // compact "add via extras.json" tile instead of four greyed-out ones.
+  const funds = [];
+  if (extras.pe_nifty) funds.push(['NIFTY P/E', extras.pe_nifty]);
+  if (extras.usd_inr) funds.push(['USD / INR', extras.usd_inr]);
+  if (extras.brent) funds.push(['Brent', extras.brent]);
+  if (extras.repo) funds.push(['RBI Repo', extras.repo]);
+  const hasFii = fii && fii.ok !== false && fii.fii_net != null;
+
   return (
     <Section
       title={<span className="flex items-center gap-2"><SectionNo n="04" /><Gauge className="w-3.5 h-3.5 text-brand-300" />Technicals + fundamentals</span>}>
       {!ok ? <Empty why={data?.why} /> : (
         <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4 text-[11.5px]">
+          {/* Core technicals — always rendered */}
           <Tile label="Candle" value={<>
             <Pill cls={data.candle_kind === 'red' ? 'bg-red-500/15 text-red-300' : 'bg-emerald-500/15 text-emerald-300'}>{data.candle_kind}</Pill>
             <span className="ml-1 text-gray-500">close {data.body_tag}</span>
@@ -397,12 +1721,23 @@ function TechnicalsCard({ data }) {
                 sub={data.macd_state} />
           <Tile label="MACD" value={<span className={`mono ${tone(data.macd)}`}>{fmtNum(data.macd, 2)}</span>}
                 sub={`sig ${fmtNum(data.macd_signal, 2)}`} />
-          <Tile label="NIFTY P/E" value={extras.pe_nifty ? <span className="mono">{extras.pe_nifty}</span> : <span className="text-gray-500 italic">not set</span>} />
-          <Tile label="USD / INR" value={extras.usd_inr ? <span className="mono">{extras.usd_inr}</span> : <span className="text-gray-500 italic">not set</span>}
-                sub={extras.brent ? `Brent ${extras.brent}` : null} />
-          <Tile label="RBI Repo" value={extras.repo ? <span className="mono">{extras.repo}</span> : <span className="text-gray-500 italic">not set</span>} />
-          <Tile label="FII / DII ₹Cr" value={fii.ok === false ? <span className="text-gray-500 italic">not wired</span>
-              : <span className="mono">{fii.fii_net != null ? `${fii.fii_net}/${fii.dii_net}` : '—'}</span>} />
+
+          {/* Fundamentals — only tiles with real values */}
+          {funds.map(([label, val]) => (
+            <Tile key={label} label={label} value={<span className="mono">{val}</span>} />
+          ))}
+
+          {/* FII / DII tile only when actually wired */}
+          {hasFii && (
+            <Tile label="FII / DII ₹Cr" value={<span className="mono">{fii.fii_net}/{fii.dii_net}</span>} />
+          )}
+
+          {/* One compact "add fundamentals" placeholder when nothing is set */}
+          {funds.length === 0 && !hasFii && (
+            <Tile label="Fundamentals"
+                  value={<span className="text-[11px] text-gray-500 italic">optional</span>}
+                  sub="Add via DATA_DIR/kal_ka_setup/extras.json" />
+          )}
         </div>
       )}
     </Section>
@@ -447,14 +1782,37 @@ function SmartMoneyCard({ data }) {
   );
 }
 
-/* ── 06 — Option chain (NIFTY) ──────────────────────────────────────── */
-function ChainCard({ data }) {
+/* ── 06 — Option chain (current index) ──────────────────────────────── */
+
+// Compact OI formatter: 1,20,00,000 → "1.2Cr", 6,80,000 → "6.8L"
+const fmtOI = (v) => {
+  const n = Math.abs(Number(v) || 0);
+  if (!n) return '';
+  if (n >= 1e7) return `${(n / 1e7).toFixed(n >= 1e8 ? 0 : 1)}Cr`;
+  if (n >= 1e5) return `${(n / 1e5).toFixed(n >= 1e6 ? 0 : 1)}L`;
+  if (n >= 1e3) return `${(n / 1e3).toFixed(0)}K`;
+  return String(Math.round(n));
+};
+
+function ChainCard({ data, index }) {
   const ok = data?.ok;
-  const rows = (data?.rows || []).map((r) => ({ ...r, ce_oi: -Number(r.ce_oi || 0) }));
+  // ce_oi plotted below zero so both sides fan out from the x-axis
+  const rows = (data?.rows || []).map((r) => ({
+    ...r,
+    ce_oi_neg: -Math.abs(Number(r.ce_oi || 0)),
+    ce_oi_abs: Math.abs(Number(r.ce_oi || 0)),
+    pe_oi: Math.abs(Number(r.pe_oi || 0)),
+  }));
+  // Only label bars that are big enough to be interesting, so the chart
+  // isn't cluttered with every 1K strike reading.
+  const maxOI = rows.reduce((m, r) => Math.max(m, r.ce_oi_abs || 0, r.pe_oi || 0), 0);
+  const labelThreshold = maxOI * 0.15;
+  const label = (v) => (Math.abs(Number(v) || 0) >= labelThreshold ? fmtOI(v) : '');
+
   return (
     <Section
-      title={<span className="flex items-center gap-2"><SectionNo n="06" /><Layers className="w-3.5 h-3.5 text-brand-300" />{data?.index || 'NIFTY'} option chain</span>}
-      tip="Call OI (orange, red zone = resistance); Put OI (green, support). Uses the broker chain through the same resolver as Auto Trade.">
+      title={<span className="flex items-center gap-2"><SectionNo n="06" /><Layers className="w-3.5 h-3.5 text-brand-300" />{(data?.index || index)} option chain</span>}
+      tip="Call OI (orange, resistance above) and Put OI (green, support below) per strike. Values on top of each bar; only bars ≥ 15% of the biggest get a label to keep the chart readable.">
       {!ok ? <Empty why={data?.why} /> : (
         <>
           <div className="grid gap-2 sm:grid-cols-3 lg:grid-cols-6 text-[11.5px] mb-2">
@@ -464,20 +1822,30 @@ function ChainCard({ data }) {
             <Tile label="ATM straddle" value={<span className="mono">±{fmtNum(data.straddle, 2)}</span>}
                   sub={isNum(data.expected_low) ? `${fmtNum(data.expected_low, 2)}–${fmtNum(data.expected_high, 2)}` : null} />
             <Tile label="Biggest CE add" value={data.biggest_ce_add?.strike ? <span className="mono">{data.biggest_ce_add.strike}</span> : '—'}
-                  sub={data.biggest_ce_add?.chg != null ? `Δ ${fmtInt(data.biggest_ce_add.chg)}` : null} />
+                  sub={data.biggest_ce_add?.chg != null ? `Δ ${fmtOI(data.biggest_ce_add.chg)}` : null} />
             <Tile label="Biggest PE OI" value={data.biggest_pe_oi?.strike ? <span className="mono">{data.biggest_pe_oi.strike}</span> : '—'}
-                  sub={data.biggest_pe_oi?.oi != null ? `OI ${fmtInt(data.biggest_pe_oi.oi)}` : null} />
+                  sub={data.biggest_pe_oi?.oi != null ? `OI ${fmtOI(data.biggest_pe_oi.oi)}` : null} />
           </div>
-          <div className="h-56">
+          <div className="h-64">
             <ResponsiveContainer>
-              <BarChart data={rows}>
+              <BarChart data={rows} margin={{ top: 18, right: 10, left: 0, bottom: 4 }}>
                 <CartesianGrid stroke="#232f43" strokeDasharray="2 3" />
-                <XAxis dataKey="strike" fontSize={9} stroke="#6b7280" />
-                <YAxis fontSize={9} stroke="#6b7280" />
-                <Tooltip contentStyle={{ background: '#0d1118', border: '1px solid #232f43', fontSize: 11 }} />
-                <ReferenceLine x={data.atm} stroke="#60a5fa" strokeDasharray="3 3" label={{ value: 'ATM', fontSize: 9, fill: '#60a5fa' }} />
-                <Bar dataKey="ce_oi" fill="#d95926" name="CE OI (resistance above)" />
-                <Bar dataKey="pe_oi" fill="#199e70" name="PE OI (support below)" />
+                <XAxis dataKey="strike" fontSize={10} stroke="#6b7280" />
+                <YAxis fontSize={10} stroke="#6b7280" tickFormatter={fmtOI} />
+                <Tooltip
+                  contentStyle={{ background: '#0d1118', border: '1px solid #232f43', fontSize: 11 }}
+                  formatter={(v, name) => [fmtOI(v), name === 'ce_oi_neg' ? 'CE OI' : 'PE OI']}
+                />
+                <ReferenceLine x={data.atm} stroke="#60a5fa" strokeDasharray="3 3"
+                  label={{ value: 'ATM', fontSize: 10, fill: '#60a5fa', position: 'top' }} />
+                <Bar dataKey="ce_oi_neg" fill="#d95926" name="CE OI (resistance above)" radius={[2, 2, 0, 0]}>
+                  <LabelList dataKey="ce_oi_abs" position="bottom" fontSize={9.5} fill="#ff9770"
+                    formatter={label} />
+                </Bar>
+                <Bar dataKey="pe_oi" fill="#199e70" name="PE OI (support below)" radius={[2, 2, 0, 0]}>
+                  <LabelList dataKey="pe_oi" position="top" fontSize={9.5} fill="#7ee6b7"
+                    formatter={label} />
+                </Bar>
               </BarChart>
             </ResponsiveContainer>
           </div>
@@ -487,21 +1855,12 @@ function ChainCard({ data }) {
   );
 }
 
-/* ── 07 — SENSEX chain placeholder when index=NIFTY ─────────────────── */
-function SensexChainCard() {
-  return (
-    <Section title={<span className="flex items-center gap-2"><SectionNo n="07" /><Layers className="w-3.5 h-3.5 text-brand-300" />SENSEX option chain</span>}>
-      <Empty why="Switch index to SENSEX in the header to render this card from live chain." />
-    </Section>
-  );
-}
-
-/* ── 08 — Historical ─────────────────────────────────────────────────── */
+/* ── 07 — Historical ─────────────────────────────────────────────────── */
 function HistoricalCard({ data }) {
   const out = data?.outcomes;
   return (
     <Section
-      title={<span className="flex items-center gap-2"><SectionNo n="08" /><Hash className="w-3.5 h-3.5 text-brand-300" />What happened next</span>}
+      title={<span className="flex items-center gap-2"><SectionNo n="07" /><Hash className="w-3.5 h-3.5 text-brand-300" />What happened next</span>}
       tip="Scans the last 5 years of daily history for days that matched today's condition (default: broke 2-day box down + closed near low + red). Past performance is not predictive.">
       {!data || !out ? <Empty why={data?.note || 'no matches'} /> : (
         <>
@@ -535,7 +1894,7 @@ function RiskRadarCard({ data }) {
   const items = data?.items || [];
   return (
     <Section
-      title={<span className="flex items-center gap-2"><SectionNo n="09" /><ShieldAlert className="w-3.5 h-3.5 text-amber-300" />Risk radar</span>}
+      title={<span className="flex items-center gap-2"><SectionNo n="08" /><ShieldAlert className="w-3.5 h-3.5 text-amber-300" />Risk radar</span>}
       tip="Editable JSON at DATA_DIR/kal_ka_setup/economic_calendar.json. POST /calendar from the API or UI to refresh.">
       {items.length === 0 ? <Empty why="No events in the next 48h. Add some via the calendar JSON." /> : (
         <div className="space-y-1.5">
@@ -559,7 +1918,7 @@ function LevelsCard({ data }) {
   const ok = data?.ok;
   return (
     <Section
-      title={<span className="flex items-center gap-2"><SectionNo n="10" /><Target className="w-3.5 h-3.5 text-brand-300" />Levels to watch</span>}>
+      title={<span className="flex items-center gap-2"><SectionNo n="09" /><Target className="w-3.5 h-3.5 text-brand-300" />Levels to watch</span>}>
       {!ok ? <Empty why={data?.why} /> : (
         <>
           <div className="mb-3 flex items-center gap-2">
@@ -597,20 +1956,12 @@ function LevelsCard({ data }) {
   );
 }
 
-function SensexLevelsCard() {
-  return (
-    <Section title={<span className="flex items-center gap-2"><SectionNo n="11" /><Target className="w-3.5 h-3.5 text-brand-300" />SENSEX levels</span>}>
-      <Empty why="Switch index to SENSEX in the header to render this card." />
-    </Section>
-  );
-}
-
-/* ── 12 — Expiry rules ───────────────────────────────────────────────── */
+/* ── 10 — Expiry rules ───────────────────────────────────────────────── */
 function ExpiryRulesCard({ data }) {
   const rules = data?.rules || [];
   return (
     <Section
-      title={<span className="flex items-center gap-2"><SectionNo n="12" /><ListChecks className="w-3.5 h-3.5 text-brand-300" />Rules for expiry day</span>}
+      title={<span className="flex items-center gap-2"><SectionNo n="10" /><ListChecks className="w-3.5 h-3.5 text-brand-300" />Rules for expiry day</span>}
       tip="Editable at DATA_DIR/kal_ka_setup/expiry_rules.json (array of strings).">
       <ol className="list-decimal list-inside space-y-1 text-[11.5px] text-gray-300">
         {rules.map((r, i) => <li key={i}>{r}</li>)}
@@ -653,7 +2004,7 @@ function PollCard({ data, index, tradingDate }) {
   const total = (poll?.votes_a || 0) + (poll?.votes_b || 0);
   return (
     <Section
-      title={<span className="flex items-center gap-2"><SectionNo n="13" /><Zap className="w-3.5 h-3.5 text-brand-300" />Poll</span>}>
+      title={<span className="flex items-center gap-2"><SectionNo n="11" /><Zap className="w-3.5 h-3.5 text-brand-300" />Poll</span>}>
       {!poll ? (
         !data?.ok ? <Empty why={data?.why} /> : (
           <div className="space-y-2 text-[11.5px]">

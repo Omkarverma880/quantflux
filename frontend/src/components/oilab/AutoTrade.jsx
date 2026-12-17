@@ -5,6 +5,7 @@ import {
 import {
   Loader2, RefreshCw, AlertTriangle, ShieldCheck, ShieldAlert, Play, Pause, Radio,
   History as HistoryIcon, FlaskConical, ChevronDown, ChevronRight, XCircle, Minus, Plus, Pencil, Info,
+  Download,
 } from 'lucide-react';
 import { api } from '../../api';
 import { usePalette, fmtNum, fmtInt, fmtRupee, isNum, tone, Section, Stat, Empty } from './ui';
@@ -941,6 +942,38 @@ function Settings({ cfg, save, busy }) {
 }
 
 /* ── history ──────────────────────────────────────────────────────────────── */
+function _autoTradeCsvEscape(v) {
+  if (v == null) return '';
+  const s = String(v);
+  return /[,"\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+
+function _downloadAutoTradeCSV(rows, dayFilter) {
+  if (!rows?.length) return;
+  const cols = [
+    ['signal_date', 'Signal Date'], ['signal_time', 'Signal Time'],
+    ['index', 'Index'], ['side', 'Side'],
+    ['signal_score', 'Score'], ['symbol', 'Contract'],
+    ['mode', 'Mode'], ['state', 'State'],
+    ['entry_time', 'Entry Time'], ['entry_price', 'Entry Price'],
+    ['exit_time', 'Exit Time'], ['exit_price', 'Exit Price'],
+    ['qty', 'Qty'], ['held_days', 'Held Days'],
+    ['exit_reason', 'Exit Reason'],
+    ['realised_pnl', 'Realised P&L'], ['unrealised_pnl', 'Unrealised P&L'],
+  ];
+  const lines = [cols.map(([, h]) => _autoTradeCsvEscape(h)).join(',')];
+  for (const r of rows) {
+    lines.push(cols.map(([k]) => _autoTradeCsvEscape(r[k])).join(','));
+  }
+  const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `auto-trade-positions-${dayFilter || 'all'}-${new Date().toISOString().slice(0, 10)}.csv`;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
 function HistoryView({ active }) {
   const [day, setDay] = useState('');
   const [h, setH] = useState(null);
@@ -958,7 +991,13 @@ function HistoryView({ active }) {
             <option value="">all dates</option>
             {(h?.dates || []).map((x) => <option key={x} value={x}>{x}</option>)}
           </select>
-          <button onClick={load} className="btn-secondary !py-1 !px-2"><RefreshCw className="w-3.5 h-3.5" /></button>
+          <button onClick={load} className="btn-secondary !py-1 !px-2" title="Reload"><RefreshCw className="w-3.5 h-3.5" /></button>
+          <button onClick={() => _downloadAutoTradeCSV(h?.rows || [], day)}
+                  disabled={!(h?.rows || []).length}
+                  className="btn-secondary !py-1 !px-2 text-[12px] flex items-center gap-1"
+                  title="Download all visible positions as CSV">
+            <Download className="w-3.5 h-3.5" />CSV
+          </button>
         </div>
       }>
         <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 mb-3">

@@ -677,6 +677,10 @@ export const api = {
   kalPollSet: (body) => request('/index-strategy/oi-lab/xray2/kal-ka-setup/poll', { method: 'POST', body: JSON.stringify(body || {}) }),
   kalPollVote: (body) => request('/index-strategy/oi-lab/xray2/kal-ka-setup/poll/vote', { method: 'POST', body: JSON.stringify(body || {}) }),
   kalPatternScan: (body) => request('/index-strategy/oi-lab/xray2/kal-ka-setup/pattern-scan', { method: 'POST', body: JSON.stringify(body || {}) }),
+  kalAajSetup: (p = {}) => request(`/index-strategy/oi-lab/xray2/kal-ka-setup/aaj?${new URLSearchParams(p || {})}`),
+  kalAajSpot: (p = {}) => request(`/index-strategy/oi-lab/xray2/kal-ka-setup/aaj/spot?${new URLSearchParams(p || {})}`),
+  kalAajLog: (p = {}) => request(`/index-strategy/oi-lab/xray2/kal-ka-setup/aaj/log?${new URLSearchParams(p || {})}`),
+  kalAajMarkEod: (body) => request('/index-strategy/oi-lab/xray2/kal-ka-setup/aaj/log/mark-eod', { method: 'POST', body: JSON.stringify(body || {}) }),
 
   // Anchored VWAP (Yesterday 1PM) — index strategy with full backtest.
   anchoredVwapMeta: () => request('/index-strategy/anchored-vwap/meta'),

@@ -16,6 +16,7 @@ import {
   ChevronsDown,
   ChevronsRight,
   BarChart3,
+  Download,
 } from 'lucide-react';
 
 const DEFAULT_STATUS_FILTER = 'COMPLETE';
@@ -169,6 +170,53 @@ const computeDaySummary = (orders) => {
   };
 };
 
+function _historyCsvEscape(v) {
+  if (v == null) return '';
+  const s = String(v);
+  return /[,"\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+
+/** Flatten history days + orders into a long CSV. Respects the current filters. */
+function _downloadTradeHistoryCSV(history, filterOrders) {
+  if (!history?.length) return;
+  const cols = [
+    ['date', 'Date'],
+    ['order_timestamp', 'Time'],
+    ['tradingsymbol', 'Symbol'],
+    ['strategy', 'Strategy'],
+    ['transaction_type', 'Side'],
+    ['quantity', 'Qty'],
+    ['average_price', 'Avg Price'],
+    ['price', 'Price'],
+    ['order_type', 'Order Type'],
+    ['product', 'Product'],
+    ['exchange', 'Exchange'],
+    ['status', 'Status'],
+    ['status_message', 'Status Message'],
+    ['order_id', 'Order ID'],
+    ['tag', 'Tag'],
+  ];
+  const lines = [cols.map(([, h]) => _historyCsvEscape(h)).join(',')];
+  for (const d of history) {
+    const filtered = filterOrders ? filterOrders(d.orders || []) : (d.orders || []);
+    for (const o of filtered) {
+      const row = cols.map(([k]) => {
+        if (k === 'date') return _historyCsvEscape(d.date);
+        if (k === 'strategy') return _historyCsvEscape(o.strategy || (o.tag ? String(o.tag).split(':')[0] : ''));
+        return _historyCsvEscape(o[k]);
+      }).join(',');
+      lines.push(row);
+    }
+  }
+  const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `trade-history-${new Date().toISOString().slice(0, 10)}.csv`;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
 export default function TradeHistory() {
   const [history, setHistory] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -315,10 +363,24 @@ export default function TradeHistory() {
             {totalOrders > 0 && <span className="ml-1">— {totalOrders} total orders across {history.length} day{history.length > 1 ? 's' : ''}</span>}
           </p>
         </div>
-        <button onClick={fetchHistory} className="btn-secondary flex items-center gap-2 text-sm">
-          <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
-          Refresh
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            onClick={() => _downloadTradeHistoryCSV(history, filterOrders)}
+            disabled={visibleOrders === 0}
+            className="btn-secondary flex items-center gap-2 text-sm disabled:opacity-50 disabled:cursor-not-allowed"
+            title={filtersActive
+              ? `Download the ${visibleOrders} filtered order${visibleOrders === 1 ? '' : 's'} as CSV`
+              : `Download all ${totalOrders} orders as CSV`}
+          >
+            <Download className="w-4 h-4" />
+            CSV
+            {filtersActive && visibleOrders !== totalOrders && <span className="text-[10px] text-gray-500">({visibleOrders})</span>}
+          </button>
+          <button onClick={fetchHistory} className="btn-secondary flex items-center gap-2 text-sm">
+            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+            Refresh
+          </button>
+        </div>
       </div>
 
       {/* Analytics summary — one glance view of all history */}

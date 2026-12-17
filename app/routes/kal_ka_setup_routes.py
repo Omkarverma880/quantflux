@@ -31,6 +31,8 @@ from core.database import get_db
 from core.logger import get_logger
 from research.kal_ka_setup import calendar as CAL
 from research.kal_ka_setup import levels as LV
+from research.kal_ka_setup import live as LIVE
+from research.kal_ka_setup import paper_tracker as PT
 from research.kal_ka_setup import pattern_scan as PS
 from research.kal_ka_setup import snapshot as SN
 from research.kal_ka_setup.models import KalSetupPoll
@@ -237,6 +239,52 @@ def vote(body: dict = Body(...),
     db.commit()
     return {"status": "ok", "votes_a": row.votes_a, "votes_b": row.votes_b,
             "my_vote": row.my_vote}
+
+
+# ── Aaj Ka Setup — live intraday recommender ──────────────────────────
+
+@router.get("/aaj")
+@_safe("aaj")
+def aaj(index: str = "NIFTY",
+        user_id: int = Depends(login_required),
+        db: Session = Depends(get_db)):
+    """Live snapshot + trade recommendation for TODAY. Safe to poll every 20-30s."""
+    broker = _broker_or_none(db, user_id)
+    return {"status": "ok", "payload": LIVE.build(db, broker, user_id, index)}
+
+
+@router.get("/aaj/log")
+@_safe("aaj_log")
+def aaj_log(index: str = "NIFTY",
+            user_id: int = Depends(login_required),
+            db: Session = Depends(get_db)):
+    """Today's Aaj Ka Call log (paper-tracked) for the given index."""
+    today = datetime.now().date()
+    return {"status": "ok",
+            "rows": PT.list_today(db, user_id, index.upper(), today),
+            "totals": PT.totals_today(db, user_id, index.upper(), today)}
+
+
+@router.get("/aaj/spot")
+@_safe("aaj_spot")
+def aaj_spot(index: str = "NIFTY",
+             user_id: int = Depends(login_required),
+             db: Session = Depends(get_db)):
+    """Lightweight spot pulse for the live ticker — one broker get_ltp call,
+    no chain/greeks/sections. Safe to poll every 1-2 seconds."""
+    broker = _broker_or_none(db, user_id)
+    return {"status": "ok", "payload": LIVE.spot_only(broker, index)}
+
+
+@router.post("/aaj/log/mark-eod")
+@_safe("aaj_mark_eod")
+def aaj_mark_eod(body: dict = Body(default={}),
+                 user_id: int = Depends(login_required),
+                 db: Session = Depends(get_db)):
+    """Close any still-open call as EOD. Explicit action from the UI."""
+    index = str((body or {}).get("index") or "NIFTY").upper()
+    today = datetime.now().date()
+    return {"status": "ok", "closed": PT.mark_eod(db, user_id, index, today)}
 
 
 # ── historical pattern scan ────────────────────────────────────────────

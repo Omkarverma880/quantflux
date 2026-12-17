@@ -198,11 +198,18 @@ def section_day_story(index: str, day: date) -> dict:
 # ── Section 03 — global vs India (optional source) ─────────────────────
 
 def section_global(index: str, day: date) -> dict:
-    """If a global-indices source is configured, read it. Else return a stub
-    the UI shows as 'Not connected'."""
-    from research.kal_ka_setup import calendar as CAL
-    # We piggy-back on the editable JSON: a 'kal_setup_globals.json' lets the
-    # user paste the day's global numbers manually until a feed is wired.
+    """Live global indices via Yahoo Finance (auto, cached 5 min).
+    Falls back to the user's manual JSON if Yahoo is unreachable."""
+    try:
+        from research.kal_ka_setup import globals as GL
+        live = GL.fetch()
+        if live.get("ok"):
+            return {"ok": True, "source": live["source"],
+                    "fetched": live["fetched"], "total": live["total"],
+                    "rows": live["rows"]}
+    except Exception:
+        pass
+    # Fallback to the hand-edited JSON (same path as before)
     try:
         import json, os
         from config import settings
@@ -214,9 +221,10 @@ def section_global(index: str, day: date) -> dict:
                 return {"ok": True, "source": "manual", "rows": data}
     except Exception:
         pass
-    return {"ok": False, "why": "No global-indices source wired. "
-            "Create DATA_DIR/kal_ka_setup/globals.json with "
-            "[{name,close,change_pct}] to populate."}
+    return {"ok": False, "why": "Global indices feed unreachable. "
+            "Yahoo Finance may be rate-limiting; retry in a minute. "
+            "Optional manual override: DATA_DIR/kal_ka_setup/globals.json "
+            "with [{name,close,change_pct}]."}
 
 
 # ── Section 04 — technicals + fundamentals ─────────────────────────────

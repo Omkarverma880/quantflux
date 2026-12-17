@@ -66,6 +66,56 @@ class KalSetupLevel(Base):
     )
 
 
+class KalAajCallLog(Base):
+    """One row per Aaj Ka Call recommendation that survived ≥ 1 refresh.
+
+    The ``live.build()`` composer appends to this table ONLY when the
+    (verdict, direction, strike) tuple changes vs. the last row for today —
+    polling every 25s does not produce new rows unless the call actually
+    changes. Each row carries the full prescribed trade so the paper tracker
+    can mark it WIN / LOSS when the recommended premium hits SL or TGT,
+    without ever placing a real order.
+    """
+    __tablename__ = "kal_aaj_call_log"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, nullable=False)
+    index_key = Column(String(16), nullable=False)
+    trading_date = Column(Date, nullable=False)
+    opened_at = Column(DateTime, default=datetime.utcnow)
+    closed_at = Column(DateTime)
+
+    verdict = Column(String(10), nullable=False)             # TRADE | WAIT
+    direction = Column(String(2))                            # CE | PE
+    strike = Column(Integer)
+    option_symbol = Column(String(40))
+    moneyness = Column(String(10))
+    dte = Column(Integer)
+
+    entry_premium = Column(Float)
+    sl_premium = Column(Float)
+    tgt_premium = Column(Float)
+    sl_index = Column(Float)
+    tgt_index = Column(Float)
+    rr = Column(Float)
+
+    bias = Column(String(10))
+    score = Column(Integer)
+    factors = Column(JSONB, default=list)
+
+    peak_premium = Column(Float)                             # best premium seen since open
+    trough_premium = Column(Float)                           # worst premium seen since open
+    last_premium = Column(Float)                             # most recent premium polled
+    result = Column(String(10))                              # WIN | LOSS | OPEN | FLIPPED | EOD
+    net_premium_pts = Column(Float)                          # at close: last - entry
+    poll_count = Column(Integer, default=0)                  # how many ticks we've seen
+
+    __table_args__ = (
+        Index("idx_kal_aaj_user_day", "user_id", "trading_date"),
+        Index("idx_kal_aaj_result", "user_id", "trading_date", "result"),
+    )
+
+
 class KalSetupPoll(Base):
     """Daily poll — stored once per (user, index, date) with a choice tally."""
     __tablename__ = "kal_setup_poll"
