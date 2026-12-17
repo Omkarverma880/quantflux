@@ -589,22 +589,36 @@ function AajKaCall({ index }) {
         )}
       </div>
 
-      {/* Position sizing + Intraday levels + OI pulse */}
-      <PositionSizer rec={rec} index={index} />
+      {/* ── SECTION: Market microstructure — strike posture + levels ── */}
+      <SectionBanner
+        icon={<Zap className="w-3.5 h-3.5 text-amber-300" />}
+        title="Market Microstructure"
+        subtitle="which strike is bullish · bearish · writers vs holders · key intraday levels"
+      />
+      <div className="grid gap-3 md:grid-cols-2">
+        <OIPulseCard data={data?.oi_pulse} />
+        <IntradayLevelsCard data={data?.intraday_levels} spot={rec?.spot} />
+      </div>
 
-      {/* Context strip: Trend quality + Divergence + CVD sparkline */}
+      {/* ── SECTION: Trend regime — is it even tradeable right now ── */}
+      <SectionBanner
+        icon={<Activity className="w-3.5 h-3.5 text-brand-300" />}
+        title="Trend Regime"
+        subtitle="trending vs chop · NIFTY vs BN alignment · session buyer/seller dominance"
+      />
       <div className="grid gap-3 md:grid-cols-3">
         <TrendQualityCard data={data?.trend_quality} />
         <DivergenceCard data={data?.divergence} />
         <CVDCard data={data?.cvd_series} />
       </div>
 
-      <div className="grid gap-3 md:grid-cols-2">
-        <IntradayLevelsCard data={data?.intraday_levels} spot={rec?.spot} />
-        <OIPulseCard data={data?.oi_pulse} />
-      </div>
-
-      {/* Today's Calls — paper-tracked log */}
+      {/* ── SECTION: Sizing + paper tracker ── */}
+      <SectionBanner
+        icon={<Target className="w-3.5 h-3.5 text-emerald-300" />}
+        title="Sizing & Paper Tracker"
+        subtitle="risk-based lot sizing · today's paper-tracked calls"
+      />
+      <PositionSizer rec={rec} index={index} />
       <TodaysCalls index={index} data={log} reload={loadLog} />
 
       {/* Keyboard hint strip */}
@@ -621,6 +635,21 @@ function AajKaCall({ index }) {
 
 function Kbd({ children }) {
   return <kbd className="px-1 py-0.5 rounded border border-surface-3 bg-surface-2 text-gray-400 text-[9.5px] mono">{children}</kbd>;
+}
+
+/**
+ * SectionBanner — thin horizontal strip that labels the next block.
+ * Added so Aaj Ka Setup's major sections (Microstructure, Trend Regime, Sizing)
+ * are impossible to miss when scanning the page.
+ */
+function SectionBanner({ icon, title, subtitle }) {
+  return (
+    <div className="flex items-center gap-2 pt-2 pb-1 border-b border-surface-3">
+      {icon}
+      <span className="text-[11px] font-black uppercase tracking-[0.18em] text-white">{title}</span>
+      {subtitle && <span className="text-[10px] text-gray-500 font-normal normal-case tracking-normal">· {subtitle}</span>}
+    </div>
+  );
 }
 
 /* ── Sticky Aaj Ka Call strip ───────────────────────────────────────── */
