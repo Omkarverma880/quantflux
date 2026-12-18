@@ -46,6 +46,10 @@ const getStrategyLabel = (tag) => {
   if (t.startsWith('EXITALL')) return 'Exit All';
   // OI Lab → Auto Trade: OIB = its buy, OIX = its own sell, OIG = a sell its GTT fired
   if (/^OI[BXG]\d/.test(t)) return 'OI Auto Trade';
+  // OI Lab → Scalper: SCALP{id} = entry, SCALPX{id} = exit
+  if (/^SCALPX?\d/.test(t)) return 'Scalper';
+  // OI Lab → Gap + Score + ORB: GSO-* = entry, GSX-* = exit
+  if (/^GS[OX]-/.test(t)) return 'Gap+Score+ORB';
   if (t.startsWith('MANUAL')) return 'Manual';
   return 'Manual';
 };
@@ -65,6 +69,8 @@ const strategyBadge = (label) => {
     case 'Strategy 11': return 'bg-violet-600/20 text-violet-400 border border-violet-500/30';
     case 'Exit All':   return 'bg-red-600/20 text-red-400 border border-red-500/30';
     case 'OI Auto Trade': return 'bg-sky-600/20 text-sky-300 border border-sky-500/30';
+    case 'Scalper':    return 'bg-fuchsia-600/20 text-fuchsia-300 border border-fuchsia-500/30';
+    case 'Gap+Score+ORB': return 'bg-lime-600/20 text-lime-300 border border-lime-500/30';
     default:           return 'bg-gray-600/20 text-gray-400 border border-gray-500/30';
   }
 };
