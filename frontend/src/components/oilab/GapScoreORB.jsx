@@ -118,6 +118,16 @@ export default function GapScoreORB() {
     else { toast.success('square-off fired'); await load(); }
   };
 
+  const resetSession = async (idx) => {
+    const r = await api.gsoResetSession(idx);
+    if (r?.status === 'error' || r?.ok === false) {
+      toast.error(r?.message || r?.why || 'reset failed');
+    } else {
+      toast.success(`${idx} session reset — retrying…`);
+      await load();
+    }
+  };
+
   const downloadCSV = () => {
     if (!trades.length) return;
     const cols = ['trading_date','index','direction','mode','product','tradingsymbol','strike','expiry',
@@ -169,7 +179,7 @@ export default function GapScoreORB() {
 
       <StrategyBlurb />
 
-      <TodayGrid today={today} onSquareoff={squareoff} />
+      <TodayGrid today={today} onSquareoff={squareoff} onResetSession={resetSession} />
 
       <HistoryTable trades={trades} onDownload={downloadCSV} />
 
@@ -268,7 +278,7 @@ function StrategyBlurb() {
 /*                            Today — 3 index cards                        */
 /* ─────────────────────────────────────────────────────────────────────── */
 
-function TodayGrid({ today, onSquareoff }) {
+function TodayGrid({ today, onSquareoff, onResetSession }) {
   const sessByIx = useMemo(() => {
     const m = {};
     for (const s of (today?.sessions || [])) m[s.index] = s;
@@ -282,13 +292,14 @@ function TodayGrid({ today, onSquareoff }) {
   return (
     <div className="grid gap-3 md:grid-cols-3">
       {INDICES.map((ix) => (
-        <IndexCard key={ix} index={ix} session={sessByIx[ix]} trade={tradesByIx[ix]} onSquareoff={onSquareoff} />
+        <IndexCard key={ix} index={ix} session={sessByIx[ix]} trade={tradesByIx[ix]}
+                   onSquareoff={onSquareoff} onResetSession={onResetSession} />
       ))}
     </div>
   );
 }
 
-function IndexCard({ index, session, trade, onSquareoff }) {
+function IndexCard({ index, session, trade, onSquareoff, onResetSession }) {
   const state = session?.state || 'WAIT_FOR_SESSION';
   const stateCls = STATE_COLOR[state] || STATE_COLOR.WAIT_FOR_SESSION;
   const dir = session?.direction || trade?.direction;
@@ -363,11 +374,20 @@ function IndexCard({ index, session, trade, onSquareoff }) {
       )}
 
       {!trade && session?.note && (
-        <div className="text-[10px] text-gray-500 italic truncate" title={session.note}>↳ {session.note}</div>
+        <div className="text-[10px] text-gray-500 italic" title={session.note}>↳ {session.note}</div>
       )}
 
       {broke && !trade && (
         <div className="text-[10px] text-amber-300 italic">trade row pending — next tick will catch up</div>
+      )}
+
+      {/* Retry button for stuck INVALID sessions — one click resets state
+          back to WAIT_FOR_SESSION and re-runs the data-source chain */}
+      {!trade && /^INVALID_/.test(state) && onResetSession && (
+        <button onClick={() => onResetSession(index)}
+                className="btn-secondary !py-0.5 !px-2 text-[10px] !bg-amber-500/15 !text-amber-200 !border-amber-500/40 mt-1">
+          <RefreshCw className="w-3 h-3 inline mr-1" />retry · re-fetch bars
+        </button>
       )}
     </div>
   );

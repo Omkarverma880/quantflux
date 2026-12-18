@@ -197,6 +197,17 @@ def manual_sqoff(trade_id: int, db: Session = Depends(get_db),
     return E.ENGINE.manual_squareoff(db, user_id, broker, trade_id)
 
 
+@router.post("/session/{index}/reset")
+@safe("reset-invalid-session")
+def reset_session(index: str, db: Session = Depends(get_db),
+                  user_id: int = Depends(login_required)):
+    """Reset today's session for ``index`` back to WAIT_FOR_SESSION if it is
+    stuck in an INVALID state, then run one tick so the data-source chain
+    is re-tried right away. Safe: refuses if a trade is already open on it."""
+    broker = _broker(db, user_id)
+    return E.ENGINE.reset_invalid_session(db, user_id, broker, index.upper())
+
+
 # ── backtest ────────────────────────────────────────────────────────────
 
 class BacktestReq(BaseModel):

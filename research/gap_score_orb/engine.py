@@ -115,15 +115,21 @@ def _spot_now(broker, index: str) -> Optional[float]:
         return None
 
 
-def _prev_session_close(index: str, today: date) -> Optional[float]:
+def _prev_session_close(index: str, today: date, broker=None) -> Optional[float]:
     """Previous trading session's final spot at or before 15:15 (spec §3).
-    Reads from market_store — the same 1-min bar table Kal Ka Setup uses."""
+
+    Primary: market_store 1-min bars (same table Kal Ka Setup uses).
+    Fallback: broker.get_historical_data on yesterday's 1-min index spot
+    so the session doesn't stay stuck at INVALID_DATA when market_store
+    hasn't backfilled yesterday yet.
+    """
     try:
         from research.market_store import store as MS
         import pandas as pd
     except Exception:
         return None
     look_back = 10
+    # primary: market_store
     for i in range(1, look_back + 1):
         cand = today - timedelta(days=i)
         try:
@@ -140,6 +146,19 @@ def _prev_session_close(index: str, today: date) -> Optional[float]:
         if at_or_before.empty:
             continue
         return float(at_or_before["close"].iloc[-1])
+    # fallback: broker historical data (needs an authenticated Zerodha)
+    if broker is None:
+        return None
+    for i in range(1, look_back + 1):
+        cand = today - timedelta(days=i)
+        if cand.weekday() >= 5:
+            continue
+        rows = _broker_minute_bars(broker, index, cand, want_minutes=None)
+        if not rows:
+            continue
+        at_or_before = [r for r in rows if r["minute"] <= 15 * 60 + 15]
+        if at_or_before:
+            return float(at_or_before[-1]["close"])
     return None
 
 
@@ -184,41 +203,72 @@ def _opening_bars(index: str, today: date, broker=None,
     return rows
 
 
-def _broker_minute_bars(broker, index: str, day: date,
-                        want_minutes: set) -> Optional[list[dict]]:
-    """Fetch 1-min index spot OHLC for ``day`` from Zerodha's historical
-    API, filtered to just the minutes in ``want_minutes`` (e.g. the five
-    opening-range minutes). Returns the sorted list or None on any failure."""
+# Well-known Zerodha instrument tokens for index SPOT (fallback when
+# get_quote doesn't surface the token, e.g. during a cold-cache call).
+_INDEX_SPOT_TOKENS = {
+    "NIFTY":     256265,   # NSE:NIFTY 50
+    "BANKNIFTY": 260105,   # NSE:NIFTY BANK
+    "SENSEX":    265,      # BSE:SENSEX
+    "FINNIFTY":  257801,   # NSE:NIFTY FIN SERVICE
+    "MIDCPNIFTY": 288009,  # NSE:NIFTY MID SELECT
+    "BANKEX":    274441,   # BSE:BANKEX
+}
+
+
+def _resolve_spot_token(broker, index: str) -> int:
+    """Try get_quote first (freshest), fall back to the hardcoded token.
+    Returns 0 only if both routes fail."""
     try:
         from research.oi_lab import indices as _IX
+        spot_key = _IX.get(index)["spot"]
+        q = ((broker.get_quote([spot_key]) or {}).get(spot_key) or {})
+        tok = int(q.get("instrument_token") or 0)
+        if tok > 0:
+            return tok
+    except Exception as exc:
+        logger.debug("spot token lookup via quote failed for %s: %s", index, exc)
+    return int(_INDEX_SPOT_TOKENS.get(index.upper(), 0))
+
+
+def _broker_minute_bars(broker, index: str, day: date,
+                        want_minutes: Optional[set] = None) -> Optional[list[dict]]:
+    """Fetch 1-min index spot OHLC for ``day`` from Zerodha's historical
+    API.
+
+    ``want_minutes`` filters the returned rows to just those minute values
+    (e.g. the five opening-range minutes). Pass ``None`` to get every bar
+    of the day.
+
+    Returns the sorted list or None on any failure. Failures are logged at
+    WARNING so you can see them in the server log instead of silent misses.
+    """
+    try:
         import pandas as pd
         from datetime import datetime as _dt
     except Exception:
         return None
-    cfg = _IX.get(index)
-    # instrument token for the SPOT index — not an option/future
-    spot_key = cfg["spot"]       # e.g. "NSE:NIFTY 50"
-    try:
-        tokens = broker.get_quote([spot_key]) or {}
-        q = tokens.get(spot_key) or {}
-        tok = int(q.get("instrument_token") or 0)
-    except Exception as exc:
-        logger.debug("spot token lookup failed for %s: %s", index, exc)
-        return None
+    tok = _resolve_spot_token(broker, index)
     if tok <= 0:
+        logger.warning("gso broker fallback: no instrument token for %s", index)
         return None
-    # fetch today's 1-min bars 09:15..15:30
     try:
         start_dt = _dt(day.year, day.month, day.day, 9, 15)
         end_dt   = _dt(day.year, day.month, day.day, 15, 30)
-        kite = getattr(broker, "kite", None)
-        if kite is None:
-            return None
-        bars = kite.historical_data(tok, start_dt, end_dt, "minute", continuous=False)
+        # Prefer the clean broker wrapper; fall back to raw kite if the
+        # project doesn't have the wrapper method for some reason.
+        if hasattr(broker, "get_historical_data"):
+            bars = broker.get_historical_data(tok, start_dt, end_dt, "minute")
+        else:
+            kite = getattr(broker, "kite", None)
+            if kite is None:
+                return None
+            bars = kite.historical_data(tok, start_dt, end_dt, "minute", continuous=False)
     except Exception as exc:
-        logger.debug("broker historical fetch failed for %s %s: %s", index, day, exc)
+        logger.warning("gso broker fallback: historical fetch failed %s %s: %s",
+                       index, day, exc)
         return None
     if not bars:
+        logger.warning("gso broker fallback: zero bars returned for %s %s", index, day)
         return None
     out: dict[int, dict] = {}
     for b in bars:
@@ -511,6 +561,24 @@ class Engine:
         row = _upsert_session(db, user_id, index, today)
         trade = _active_trade(db, user_id, index, today)
 
+        # Auto-recovery: a session that hit INVALID_DATA / INVALID_OPENING_RANGE
+        # / INVALID_SCORE earlier in the day used to be terminal — if the first
+        # tick ran before market_store had today's bars, the day was lost even
+        # when the broker fallback became available 2 minutes later.
+        # Now, if we're still inside the entry window AND there's no filled
+        # trade on this session, reset back to WAIT_FOR_SESSION so the next
+        # tick re-tries the data source chain. Only legitimately terminal
+        # outcomes (CLOSED / SKIP_* / NO_BREAKOUT / ENTRY_FAILED / EXIT_EXCEPTION)
+        # remain final.
+        TRANSIENT_INVALID = ("INVALID_DATA", "INVALID_OPENING_RANGE", "INVALID_SCORE")
+        if (row.state in TRANSIENT_INVALID
+                and trade is None
+                and now_min <= int(cfg["entry_cutoff_min"])):
+            _ev(row, "AUTO_RETRY_INVALID", from_state=row.state)
+            row.state = "WAIT_FOR_SESSION"
+            row.outcome = None
+            row.note = None
+
         # Any time the session is already terminal, keep returning the summary.
         if row.state in ("CLOSED", "NO_BREAKOUT", "SKIP_FLAT_GAP",
                          "SKIP_NEUTRAL_SCORE", "INVALID_DATA",
@@ -547,11 +615,20 @@ class Engine:
             if now_min < 9 * 60 + 15:
                 db.commit()
                 return self._summary(row, None, extra={"note": "pre-market"})
-            prev = _prev_session_close(index, today)
+            prev = _prev_session_close(index, today, broker=broker)
             if prev is None:
+                # Don't go terminal — the yesterday close may show up when
+                # market_store's EOD snapshot completes. Keep retrying.
+                if now_min <= int(cfg["entry_cutoff_min"]):
+                    note = ("waiting on previous session's close — "
+                            "market_store not synced yet. Will retry.")
+                    _ev(row, "PREV_CLOSE_WAIT", why=note)
+                    row.note = note
+                    db.commit()
+                    return self._summary(row, None, extra={"note": note})
                 row.state = "INVALID_DATA"; row.outcome = "INVALID_DATA"
-                row.note = "previous session close unavailable"
-                _ev(row, "INVALID_DATA", why="prev_close missing")
+                row.note = "previous session close unavailable (past entry cutoff)"
+                _ev(row, "INVALID_DATA", why="prev_close missing at cutoff")
                 db.commit(); return self._summary(row, None)
             # today's open — 09:15 bar
             if now_min < 9 * 60 + 16:
@@ -570,10 +647,24 @@ class Engine:
             bars = _opening_bars(index, today, broker=broker,
                                  allow_broker_fallback=bool(cfg.get("allow_live_bar_fallback", True)))
             if bars is None or len(bars) != 5:
+                # Don't go terminal on the first miss — retry until the entry
+                # cutoff. market_store often syncs with a 1-2 minute lag; the
+                # broker fallback also needs an active Zerodha session. If
+                # we're still inside the entry window, keep waiting.
+                if now_min <= int(cfg["entry_cutoff_min"]):
+                    note = ("waiting for 09:15..09:19 bars — "
+                            "market_store hasn't synced yet"
+                            + (" and broker fallback returned nothing"
+                               if broker is not None else "")
+                            + "; will retry on next tick.")
+                    _ev(row, "OR_WAIT", why=note)
+                    row.note = note
+                    db.commit()
+                    return self._summary(row, None, extra={"note": note})
+                # Past the cutoff and still no OR → now it's genuinely invalid.
                 row.state = "INVALID_OPENING_RANGE"; row.outcome = "INVALID_OPENING_RANGE"
-                row.note = ("incomplete 09:15..09:19 bars "
-                            "(market_store empty; broker fallback also returned nothing — "
-                            "is Zerodha connected and is the instrument token resolvable?)")
+                row.note = ("incomplete 09:15..09:19 bars at entry cutoff — "
+                            "no breakout can be computed for today.")
                 _ev(row, "INVALID_OPENING_RANGE")
                 db.commit(); return self._summary(row, None)
             row.opening_bars = bars
@@ -982,6 +1073,35 @@ class Engine:
                 trade.result = "BREAKEVEN"
 
     # ── manual ops ──────────────────────────────────────────────────
+    def reset_invalid_session(self, db, user_id: int, broker, index: str) -> dict:
+        """Manually reset TODAY's session for one index from INVALID_* back to
+        WAIT_FOR_SESSION so the next tick retries the data-source chain.
+
+        Does nothing if the session isn't in an INVALID state, or if a trade
+        is already open on it. Then runs one tick synchronously so the UI
+        reflects the new state immediately."""
+        from research.gap_score_orb.models import GsoSession
+        today = IX.now_ist().date()
+        row = (db.query(GsoSession)
+                 .filter(GsoSession.user_id == user_id,
+                         GsoSession.index_key == index.upper(),
+                         GsoSession.trading_date == today).first())
+        if row is None:
+            return {"ok": False, "why": "no session for today yet"}
+        if row.state not in ("INVALID_DATA", "INVALID_OPENING_RANGE", "INVALID_SCORE"):
+            return {"ok": False, "why": f"session is {row.state}, nothing to reset"}
+        trade = _active_trade(db, user_id, index.upper(), today)
+        if trade is not None:
+            return {"ok": False, "why": f"an active trade exists ({trade.state}) — refusing to reset"}
+        _ev(row, "MANUAL_RESET", from_state=row.state)
+        row.state = "WAIT_FOR_SESSION"
+        row.outcome = None
+        row.note = "manually reset — retrying data-source chain"
+        db.commit()
+        # run one tick so the reset takes effect right away
+        self.tick(db, user_id, broker)
+        return {"ok": True, "state": row.state}
+
     def manual_squareoff(self, db, user_id: int, broker, trade_id: int) -> dict:
         from research.gap_score_orb.models import GsoTrade
         trade = (db.query(GsoTrade)
