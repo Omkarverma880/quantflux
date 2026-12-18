@@ -143,33 +143,108 @@ def _prev_session_close(index: str, today: date) -> Optional[float]:
     return None
 
 
-def _opening_bars(index: str, today: date) -> Optional[list[dict]]:
-    """Five completed 1-min bars 09:15..09:19 from market_store. Returns
-    None if any is missing — callers then mark INVALID_OPENING_RANGE."""
+def _opening_bars(index: str, today: date, broker=None,
+                  allow_broker_fallback: bool = True) -> Optional[list[dict]]:
+    """Five completed 1-min bars 09:15..09:19.
+
+    Primary source: market_store (same path Kal Ka Setup uses).
+    Fallback: broker.get_historical_data() — Zerodha's own 1-min candles.
+    Many deployments don't ingest live spot bars into market_store in
+    real time, so without this fallback TODAY always ends up
+    INVALID_OPENING_RANGE until the market_store sync catches up.
+    """
+    want = set(range(9 * 60 + 15, 9 * 60 + 20))          # 555..559
+
+    # ── primary: market_store ─────────────────────────────────────────
     try:
         from research.market_store import store as MS
         import pandas as pd
-    except Exception:
-        return None
-    try:
         d = MS.read("spot", index, today.isoformat(), today.isoformat(),
                     columns=["timestamp", "open", "high", "low", "close"])
+        if d is not None and not d.empty:
+            ts = pd.to_datetime(d["timestamp"])
+            minute = ts.dt.hour * 60 + ts.dt.minute
+            d = d.assign(minute=minute).sort_values("minute").reset_index(drop=True)
+            got = {int(m): r for m, r in zip(d["minute"], d.to_dict("records"))}
+            if want.issubset(got.keys()):
+                return [{"minute": m,
+                         "open": float(got[m]["open"]),
+                         "high": float(got[m]["high"]),
+                         "low":  float(got[m]["low"]),
+                         "close": float(got[m]["close"])} for m in sorted(want)]
+    except Exception as exc:
+        logger.debug("market_store OR read failed for %s %s: %s", index, today, exc)
+
+    # ── fallback: broker historical 1-min bars for today ──────────────
+    if not allow_broker_fallback or broker is None:
+        return None
+    rows = _broker_minute_bars(broker, index, today, want)
+    if not rows:
+        return None
+    return rows
+
+
+def _broker_minute_bars(broker, index: str, day: date,
+                        want_minutes: set) -> Optional[list[dict]]:
+    """Fetch 1-min index spot OHLC for ``day`` from Zerodha's historical
+    API, filtered to just the minutes in ``want_minutes`` (e.g. the five
+    opening-range minutes). Returns the sorted list or None on any failure."""
+    try:
+        from research.oi_lab import indices as _IX
+        import pandas as pd
+        from datetime import datetime as _dt
     except Exception:
         return None
-    if d is None or d.empty:
+    cfg = _IX.get(index)
+    # instrument token for the SPOT index — not an option/future
+    spot_key = cfg["spot"]       # e.g. "NSE:NIFTY 50"
+    try:
+        tokens = broker.get_quote([spot_key]) or {}
+        q = tokens.get(spot_key) or {}
+        tok = int(q.get("instrument_token") or 0)
+    except Exception as exc:
+        logger.debug("spot token lookup failed for %s: %s", index, exc)
         return None
-    ts = pd.to_datetime(d["timestamp"])
-    minute = ts.dt.hour * 60 + ts.dt.minute
-    d = d.assign(minute=minute).sort_values("minute").reset_index(drop=True)
-    want = set(range(9 * 60 + 15, 9 * 60 + 20))          # 555..559
-    got = {int(m): r for m, r in zip(d["minute"], d.to_dict("records"))}
-    if not want.issubset(got.keys()):
+    if tok <= 0:
         return None
-    return [{"minute": m,
-             "open": float(got[m]["open"]),
-             "high": float(got[m]["high"]),
-             "low":  float(got[m]["low"]),
-             "close": float(got[m]["close"])} for m in sorted(want)]
+    # fetch today's 1-min bars 09:15..15:30
+    try:
+        start_dt = _dt(day.year, day.month, day.day, 9, 15)
+        end_dt   = _dt(day.year, day.month, day.day, 15, 30)
+        kite = getattr(broker, "kite", None)
+        if kite is None:
+            return None
+        bars = kite.historical_data(tok, start_dt, end_dt, "minute", continuous=False)
+    except Exception as exc:
+        logger.debug("broker historical fetch failed for %s %s: %s", index, day, exc)
+        return None
+    if not bars:
+        return None
+    out: dict[int, dict] = {}
+    for b in bars:
+        try:
+            ts = b.get("date") or b.get("timestamp")
+            if ts is None:
+                continue
+            if hasattr(ts, "hour"):
+                m = ts.hour * 60 + ts.minute
+            else:
+                dt_obj = pd.to_datetime(ts)
+                m = int(dt_obj.hour) * 60 + int(dt_obj.minute)
+            if want_minutes is not None and m not in want_minutes:
+                continue
+            out[int(m)] = {
+                "minute": int(m),
+                "open":  float(b.get("open")  or 0),
+                "high":  float(b.get("high")  or 0),
+                "low":   float(b.get("low")   or 0),
+                "close": float(b.get("close") or 0),
+            }
+        except Exception:
+            continue
+    if want_minutes and not set(want_minutes).issubset(out.keys()):
+        return None
+    return [out[m] for m in sorted(out.keys())]
 
 
 def _score_at_919(db, index: str, today: date, max_age_min: int,
@@ -356,6 +431,20 @@ def _lookup_fill(broker, order_id: Optional[str]) -> Optional[dict]:
     return None
 
 
+def _current_leg_price(broker, trade) -> Optional[float]:
+    """Live premium / futures price for the OPEN trade's leg. Used by
+    SL / TGT checks. Returns None if broker is unavailable."""
+    if broker is None or not trade.tradingsymbol:
+        return None
+    try:
+        key = f"{trade.exchange}:{trade.tradingsymbol}"
+        q = (broker.get_quote([key]) or {}).get(key) or {}
+        px = float(q.get("last_price") or 0)
+        return px if px > 0 else None
+    except Exception:
+        return None
+
+
 def _held_qty(broker, symbol: str) -> Optional[int]:
     if broker is None:
         return None
@@ -478,10 +567,13 @@ class Engine:
             if now_min < 9 * 60 + 20:
                 db.commit()
                 return self._summary(row, None, extra={"note": "building OR window"})
-            bars = _opening_bars(index, today)
+            bars = _opening_bars(index, today, broker=broker,
+                                 allow_broker_fallback=bool(cfg.get("allow_live_bar_fallback", True)))
             if bars is None or len(bars) != 5:
                 row.state = "INVALID_OPENING_RANGE"; row.outcome = "INVALID_OPENING_RANGE"
-                row.note = "incomplete 09:15..09:19 bars from market_store"
+                row.note = ("incomplete 09:15..09:19 bars "
+                            "(market_store empty; broker fallback also returned nothing — "
+                            "is Zerodha connected and is the instrument token resolvable?)")
                 _ev(row, "INVALID_OPENING_RANGE")
                 db.commit(); return self._summary(row, None)
             row.opening_bars = bars
@@ -528,6 +620,17 @@ class Engine:
                 row.state = "SKIP_NEUTRAL_SCORE"; row.outcome = "SKIP_NEUTRAL_SCORE"
                 row.note = "09:19 score is exactly zero"
                 _ev(row, "SKIP_NEUTRAL_SCORE"); db.commit()
+                return self._summary(row, None)
+            # Direction toggles — skip if the matched side is disabled.
+            if row.direction == "CE" and not ix.get("long_enabled", True):
+                row.state = "SKIP_FLAT_GAP"; row.outcome = "SKIP_FLAT_GAP"
+                row.note = "LONG disabled in config — score was positive but side off"
+                _ev(row, "SKIP_DIRECTION_DISABLED", direction="CE"); db.commit()
+                return self._summary(row, None)
+            if row.direction == "PE" and not ix.get("short_enabled", True):
+                row.state = "SKIP_FLAT_GAP"; row.outcome = "SKIP_FLAT_GAP"
+                row.note = "SHORT disabled in config — score was negative but side off"
+                _ev(row, "SKIP_DIRECTION_DISABLED", direction="PE"); db.commit()
                 return self._summary(row, None)
             _ev(row, "CLASSIFIED", regime=row.score_regime, direction=row.direction,
                 score=row.score_close)
@@ -708,9 +811,13 @@ class Engine:
                 _ev(session, "ENTRY_FAILED", why=status)
             return
 
-        # OPEN: wait for the square-off time, then fire SELL.
+        # OPEN: check SL/TGT/max-hold first, then EOD square-off.
         if trade.state == "OPEN":
-            if now_min >= int(cfg["squareoff_min"]):
+            ix_cfg = (trade.config_snapshot or {}).get("ix") or {}
+            reason = self._check_exit_conditions(broker, trade, ix_cfg, now, now_min, cfg)
+            if reason:
+                self._fire_squareoff(db, broker, trade, now, reason=reason)
+            elif now_min >= int(cfg["squareoff_min"]):
                 self._fire_squareoff(db, broker, trade, now, reason="EOD")
             return
 
@@ -741,6 +848,56 @@ class Engine:
                 trade.state = "OPEN"
                 _ev(trade, "EXIT_REJECTED", status=status)
                 _ev(session, "EXIT_EXCEPTION")
+
+    def _check_exit_conditions(self, broker, trade, ix_cfg: dict,
+                               now, now_min: int, cfg: dict) -> Optional[str]:
+        """Return an exit reason string if SL / TGT / max-hold triggered,
+        else None. Units are PREMIUM points or PREMIUM % (not index).
+        Only runs when trade.state == 'OPEN' and prices are available."""
+        entry = trade.entry_fill_price
+        if entry is None or entry <= 0:
+            return None
+        # max hold
+        max_hold = int(ix_cfg.get("max_hold_min") or 0)
+        if max_hold > 0 and trade.entry_at is not None:
+            held_min = int((now - trade.entry_at).total_seconds() // 60)
+            if held_min >= max_hold:
+                return "MAX_HOLD"
+        # Current premium — paper uses last LTP, live same
+        cur = _current_leg_price(broker, trade)
+        if cur is None:
+            return None
+        trade.exit_fill_price = cur         # cache so UI shows a live mark
+        sl = ix_cfg.get("stop_loss") or {}
+        tg = ix_cfg.get("target") or {}
+        # For a BOUGHT option (long CE or long PE), loss = exit < entry,
+        # gain = exit > entry. Futures long/short we treat same shape as
+        # long option because the leg is always entered at entry price.
+        if sl.get("enabled"):
+            thresh = self._risk_threshold(entry, sl, is_stop=True)
+            if thresh is not None and cur <= thresh:
+                return "SL"
+        if tg.get("enabled"):
+            thresh = self._risk_threshold(entry, tg, is_stop=False)
+            if thresh is not None and cur >= thresh:
+                return "TGT"
+        return None
+
+    @staticmethod
+    def _risk_threshold(entry: float, risk: dict,
+                        is_stop: bool) -> Optional[float]:
+        try:
+            v = float(risk.get("value") or 0)
+            if v <= 0:
+                return None
+            unit = str(risk.get("unit") or "premium_pct")
+            if unit == "premium_pct":
+                delta = entry * (v / 100.0)
+            else:  # premium_pts
+                delta = v
+            return round(entry - delta, 2) if is_stop else round(entry + delta, 2)
+        except Exception:
+            return None
 
     def _fire_squareoff(self, db, broker, trade, now, reason: str):
         """Fire the SELL for the full remaining qty. Hold-gated for live."""
@@ -802,17 +959,20 @@ class Engine:
             _ev(trade, "EXIT_PLACED", order_id=trade.exit_order_id, reason=reason)
 
     def _finalize_pnl(self, trade):
-        """Compute both planes: spot audit + leg rupees."""
+        """Compute both planes: spot audit + leg rupees.
+
+        Charges come from the trade's frozen config_snapshot so costs saved
+        at entry stick with the row even if the user changes config later."""
         dir_sign = 1 if trade.direction == "CE" else -1
         if trade.exit_spot is not None and trade.entry_spot is not None:
             trade.gross_spot_points = round((trade.exit_spot - trade.entry_spot) * dir_sign, 2)
         if trade.exit_fill_price is not None and trade.entry_fill_price is not None:
-            # Both option and future long legs: PnL = (exit - entry) * qty.
-            # For options PE (bought puts) we still bought, so exit-entry
-            # with no dir_sign; the direction is captured by the leg itself.
             trade.gross_leg_pts = round(trade.exit_fill_price - trade.entry_fill_price, 2)
             trade.gross_pnl_inr = round(trade.gross_leg_pts * (trade.qty or 0), 2)
-            trade.charges_inr = float(trade.charges_inr or 0.0)
+            ix_snap = (trade.config_snapshot or {}).get("ix") or {}
+            cost = float(ix_snap.get("cost_per_unit_inr", 1.5))
+            slip = float(ix_snap.get("slippage_inr", 0.0))
+            trade.charges_inr = round((cost + slip) * float(trade.qty or 0), 2)
             trade.net_pnl_inr = round(trade.gross_pnl_inr - trade.charges_inr, 2)
             if trade.net_pnl_inr > 0:
                 trade.result = "WIN"

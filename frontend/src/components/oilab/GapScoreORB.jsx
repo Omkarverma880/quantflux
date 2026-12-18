@@ -572,23 +572,37 @@ function ConfigModal({ cfg, setCfg, onSave, onCancel }) {
   const setIx = (ix, k, v) => setCfg((c) => ({
     ...c, indices: { ...c.indices, [ix]: { ...c.indices[ix], [k]: v } },
   }));
+  const setIxRisk = (ix, which, patch) => setCfg((c) => ({
+    ...c,
+    indices: { ...c.indices, [ix]: {
+      ...c.indices[ix],
+      [which]: { ...(c.indices[ix]?.[which] || {}), ...patch },
+    }},
+  }));
   return (
     <div className="fixed inset-0 z-40 bg-black/60 flex items-start justify-center p-6 overflow-y-auto">
-      <div className="w-full max-w-3xl card !p-4 space-y-4">
+      <div className="w-full max-w-5xl card !p-4 space-y-4">
         <div className="flex items-center gap-2">
           <SettingsIcon className="w-4 h-4 text-brand-300" />
           <div className="text-[13px] font-black text-white">Gap + Score + ORB · configuration</div>
           <div className="text-[10px] text-gray-500 ml-2">
             Each index is independent. "live" places broker orders only if the app's trading gates are open and the kill switch is off.
+            SL / TGT are OFF by default per spec — enable per index if you want them.
           </div>
           <button onClick={onCancel} className="ml-auto btn-secondary !py-1 !px-2 text-[11px]">×</button>
         </div>
 
-        <div>
+        <div className="flex items-center gap-4 flex-wrap">
           <label className="flex items-center gap-2 text-[11px] text-gray-300 cursor-pointer">
             <input type="checkbox" checked={!!cfg.running} onChange={(e) => setRoot('running', e.target.checked)}
                    className="accent-brand-500 w-3 h-3" />
-            Desk running · when off, the engine watches but never opens new trades
+            Desk running
+          </label>
+          <label className="flex items-center gap-2 text-[11px] text-gray-300 cursor-pointer" title="If today's 09:15–09:19 bars aren't in market_store yet, pull them from Zerodha instead of marking INVALID_OPENING_RANGE.">
+            <input type="checkbox" checked={cfg.allow_live_bar_fallback !== false}
+                   onChange={(e) => setRoot('allow_live_bar_fallback', e.target.checked)}
+                   className="accent-brand-500 w-3 h-3" />
+            Allow broker fallback for live bars
           </label>
         </div>
 
@@ -597,6 +611,8 @@ function ConfigModal({ cfg, setCfg, onSave, onCancel }) {
             const v = cfg.indices[ix] || {};
             const itms = ix === 'NIFTY' ? [0, 50, 100, 150, 200]
                        : [0, 100, 200, 300];
+            const sl = v.stop_loss || { enabled: false, unit: 'premium_pct', value: 30 };
+            const tg = v.target    || { enabled: false, unit: 'premium_pct', value: 50 };
             return (
               <div key={ix} className="rounded border border-surface-3 bg-surface-2/40 p-2.5 space-y-1.5">
                 <div className="flex items-center gap-2">
@@ -607,7 +623,9 @@ function ConfigModal({ cfg, setCfg, onSave, onCancel }) {
                     enabled
                   </label>
                 </div>
-                <Row label="Mode">
+
+                <SubHead>MODE</SubHead>
+                <Row label="Execution">
                   <select value={v.mode || 'paper'} onChange={(e) => setIx(ix, 'mode', e.target.value)}
                           className="bg-surface-1 border border-surface-3 rounded text-[11px] px-1.5 py-0.5 text-gray-200">
                     <option value="paper">paper</option>
@@ -643,6 +661,16 @@ function ConfigModal({ cfg, setCfg, onSave, onCancel }) {
                     </Row>
                   </>
                 )}
+
+                <SubHead>DIRECTION</SubHead>
+                <Row label="Long (score > 0)">
+                  <Toggle on={v.long_enabled !== false}
+                          onChange={(on) => setIx(ix, 'long_enabled', on)} />
+                </Row>
+                <Row label="Short (score < 0)">
+                  <Toggle on={v.short_enabled !== false}
+                          onChange={(on) => setIx(ix, 'short_enabled', on)} />
+                </Row>
                 <Row label="Flat gap">
                   <select value={v.flat_gap_policy || 'skip'} onChange={(e) => setIx(ix, 'flat_gap_policy', e.target.value)}
                           className="bg-surface-1 border border-surface-3 rounded text-[11px] px-1.5 py-0.5 text-gray-200">
@@ -650,27 +678,81 @@ function ConfigModal({ cfg, setCfg, onSave, onCancel }) {
                     <option value="trade">trade anyway</option>
                   </select>
                 </Row>
+
+                <SubHead>EXIT (premium — not index pts)</SubHead>
+                <Row label="Stop loss">
+                  <div className="flex items-center gap-1">
+                    <Toggle on={!!sl.enabled} onChange={(on) => setIxRisk(ix, 'stop_loss', { enabled: on })} />
+                    <input type="number" min={0} step={0.5} value={sl.value || 30}
+                           onChange={(e) => setIxRisk(ix, 'stop_loss', { value: Number(e.target.value) })}
+                           disabled={!sl.enabled}
+                           className="bg-surface-1 border border-surface-3 rounded text-[11px] px-1 py-0.5 w-14 mono text-right text-gray-200 disabled:opacity-40" />
+                    <select value={sl.unit || 'premium_pct'}
+                            onChange={(e) => setIxRisk(ix, 'stop_loss', { unit: e.target.value })}
+                            disabled={!sl.enabled}
+                            className="bg-surface-1 border border-surface-3 rounded text-[10px] px-1 py-0.5 text-gray-200 disabled:opacity-40">
+                      <option value="premium_pct">%</option>
+                      <option value="premium_pts">pts</option>
+                    </select>
+                  </div>
+                </Row>
+                <Row label="Target">
+                  <div className="flex items-center gap-1">
+                    <Toggle on={!!tg.enabled} onChange={(on) => setIxRisk(ix, 'target', { enabled: on })} />
+                    <input type="number" min={0} step={0.5} value={tg.value || 50}
+                           onChange={(e) => setIxRisk(ix, 'target', { value: Number(e.target.value) })}
+                           disabled={!tg.enabled}
+                           className="bg-surface-1 border border-surface-3 rounded text-[11px] px-1 py-0.5 w-14 mono text-right text-gray-200 disabled:opacity-40" />
+                    <select value={tg.unit || 'premium_pct'}
+                            onChange={(e) => setIxRisk(ix, 'target', { unit: e.target.value })}
+                            disabled={!tg.enabled}
+                            className="bg-surface-1 border border-surface-3 rounded text-[10px] px-1 py-0.5 text-gray-200 disabled:opacity-40">
+                      <option value="premium_pct">%</option>
+                      <option value="premium_pts">pts</option>
+                    </select>
+                  </div>
+                </Row>
+                <Row label="Max hold (min)" hint="0 = no max hold — exit only at 15:15 / SL / TGT">
+                  <input type="number" min={0} max={360} value={v.max_hold_min || 0}
+                         onChange={(e) => setIx(ix, 'max_hold_min', Number(e.target.value))}
+                         className="bg-surface-1 border border-surface-3 rounded text-[11px] px-1.5 py-0.5 w-16 mono text-right text-gray-200" />
+                </Row>
+
+                <SubHead>COSTS (₹ per unit)</SubHead>
+                <Row label="Brokerage">
+                  <input type="number" min={0} step={0.5} value={v.cost_per_unit_inr ?? 1.5}
+                         onChange={(e) => setIx(ix, 'cost_per_unit_inr', Number(e.target.value))}
+                         className="bg-surface-1 border border-surface-3 rounded text-[11px] px-1.5 py-0.5 w-16 mono text-right text-gray-200" />
+                </Row>
+                <Row label="Slippage">
+                  <input type="number" min={0} step={0.5} value={v.slippage_inr ?? 0.5}
+                         onChange={(e) => setIx(ix, 'slippage_inr', Number(e.target.value))}
+                         className="bg-surface-1 border border-surface-3 rounded text-[11px] px-1.5 py-0.5 w-16 mono text-right text-gray-200" />
+                </Row>
               </div>
             );
           })}
         </div>
 
-        <div className="grid gap-2 sm:grid-cols-3 text-[11px] text-gray-300">
-          <Row label="Entry start" hint="minute of day (09:20 = 560)">
-            <input type="number" min={560} max={928} value={cfg.entry_start_min || 560}
-                   onChange={(e) => setRoot('entry_start_min', Number(e.target.value))}
-                   className="bg-surface-1 border border-surface-3 rounded text-[11px] px-1.5 py-0.5 w-20 mono text-right text-gray-200" />
-          </Row>
-          <Row label="Entry cutoff" hint="(14:50 = 890)">
-            <input type="number" min={565} max={928} value={cfg.entry_cutoff_min || 890}
-                   onChange={(e) => setRoot('entry_cutoff_min', Number(e.target.value))}
-                   className="bg-surface-1 border border-surface-3 rounded text-[11px] px-1.5 py-0.5 w-20 mono text-right text-gray-200" />
-          </Row>
-          <Row label="Square-off" hint="(15:15 = 915)">
-            <input type="number" min={600} max={929} value={cfg.squareoff_min || 915}
-                   onChange={(e) => setRoot('squareoff_min', Number(e.target.value))}
-                   className="bg-surface-1 border border-surface-3 rounded text-[11px] px-1.5 py-0.5 w-20 mono text-right text-gray-200" />
-          </Row>
+        <div className="rounded border border-surface-3 bg-surface-2/40 p-2.5 space-y-2">
+          <SubHead>TIMING (shared across indices)</SubHead>
+          <div className="grid gap-2 sm:grid-cols-3 text-[11px] text-gray-300">
+            <Row label="Entry starts" hint="first minute a breakout order may fire (spec: 09:20)">
+              <TimeField mm={cfg.entry_start_min || 560}
+                         onChange={(mm) => setRoot('entry_start_min', mm)} />
+            </Row>
+            <Row label="No new entries after" hint="latest minute a new entry is allowed (spec: 14:50)">
+              <TimeField mm={cfg.entry_cutoff_min || 890}
+                         onChange={(mm) => setRoot('entry_cutoff_min', mm)} />
+            </Row>
+            <Row label="Mandatory square-off" hint="open positions are closed (spec: 15:15)">
+              <TimeField mm={cfg.squareoff_min || 915}
+                         onChange={(mm) => setRoot('squareoff_min', mm)} />
+            </Row>
+          </div>
+          <div className="text-[9.5px] text-gray-500">
+            OR window (09:15–09:19) and score read (09:19) are fixed by spec v1.0.
+          </div>
         </div>
 
         <div className="flex items-center gap-2 pt-2 border-t border-surface-3">
@@ -681,6 +763,41 @@ function ConfigModal({ cfg, setCfg, onSave, onCancel }) {
         </div>
       </div>
     </div>
+  );
+}
+
+function SubHead({ children }) {
+  return (
+    <div className="text-[9.5px] uppercase tracking-[0.18em] text-brand-300/70 font-bold pt-1 border-t border-surface-3/50">
+      {children}
+    </div>
+  );
+}
+
+function Toggle({ on, onChange }) {
+  return (
+    <button type="button" onClick={() => onChange(!on)}
+            className={`px-1.5 py-0.5 rounded border text-[9.5px] font-bold uppercase tracking-wider ${on
+              ? 'bg-emerald-500/20 text-emerald-200 border-emerald-500/40'
+              : 'bg-surface-3 text-gray-500 border-surface-3'}`}>
+      {on ? 'ON' : 'OFF'}
+    </button>
+  );
+}
+
+function TimeField({ mm, onChange }) {
+  const v = typeof mm === 'number' ? mm : 0;
+  const h = String(Math.floor(v / 60)).padStart(2, '0');
+  const m = String(v % 60).padStart(2, '0');
+  return (
+    <input type="time" value={`${h}:${m}`}
+           onChange={(e) => {
+             const [hh, mm2] = e.target.value.split(':').map(Number);
+             if (Number.isFinite(hh) && Number.isFinite(mm2)) {
+               onChange(hh * 60 + mm2);
+             }
+           }}
+           className="bg-surface-1 border border-surface-3 rounded text-[11px] px-1.5 py-0.5 mono text-gray-200" />
   );
 }
 

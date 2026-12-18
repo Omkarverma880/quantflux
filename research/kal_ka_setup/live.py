@@ -497,10 +497,12 @@ def build(db, broker, user_id: int, index: str,
     rec = _recommend(broker, index, sections, today)
 
     # Intraday levels (VWAP / ORB / PDH-PDL-PDC-PDV) — one computation per tick.
+    # Broker passed so missing market_store bars for today fall back to a
+    # direct Zerodha historical read rather than leaving the cards blank.
     intraday_levels: dict = {}
     try:
         from research.kal_ka_setup import intraday as IN
-        intraday_levels = IN.build(index, today)
+        intraday_levels = IN.build(index, today, broker=broker)
     except Exception as exc:
         logger.warning("intraday levels failed: %s", exc)
         intraday_levels = {"ok": False, "why": f"{type(exc).__name__}: {exc}"[:200]}
@@ -515,11 +517,11 @@ def build(db, broker, user_id: int, index: str,
         logger.warning("oi pulse failed: %s", exc)
         oi_pulse = {"ok": False, "why": f"{type(exc).__name__}: {exc}"[:200]}
 
-    # Trend quality — trending vs chop
+    # Trend quality — trending vs chop (broker fallback matches intraday)
     trend_quality: dict = {}
     try:
         from research.kal_ka_setup import trend_quality as TQ
-        trend_quality = TQ.build(index, today)
+        trend_quality = TQ.build(index, today, broker=broker)
     except Exception as exc:
         trend_quality = {"ok": False, "why": f"{type(exc).__name__}: {exc}"[:200]}
 
@@ -534,7 +536,7 @@ def build(db, broker, user_id: int, index: str,
     # Session CVD sparkline — minute-by-minute cumulative delta
     cvd_series: list = []
     try:
-        cvd_series = _cvd_series(index, today)
+        cvd_series = _cvd_series(index, today, broker=broker)
     except Exception as exc:
         logger.debug("cvd series failed: %s", exc)
         cvd_series = []
@@ -639,9 +641,12 @@ def spot_only(broker, index: str) -> dict:
             "at": _ist_now().strftime("%H:%M:%S")}
 
 
-def _cvd_series(index: str, today) -> list:
+def _cvd_series(index: str, today, broker=None) -> list:
     """Minute-by-minute cumulative volume delta for today — used for a
-    sparkline. Uses range-proxy if the index spot has no volume."""
+    sparkline. Uses range-proxy if the index spot has no volume.
+
+    Broker fallback mirrors intraday / trend_quality so the sparkline
+    doesn't stay empty when market_store hasn't caught up today."""
     try:
         import pandas as pd
         from research.market_store import store as MS
@@ -649,7 +654,10 @@ def _cvd_series(index: str, today) -> list:
         return []
     d = MS.read("spot", index, today.isoformat(), today.isoformat(),
                 columns=["timestamp", "open", "high", "low", "close", "volume"])
-    if d is None or d.empty:
+    if (d is None or d.empty) and broker is not None:
+        from research.kal_ka_setup.intraday import _broker_minute_bars_today
+        d = _broker_minute_bars_today(broker, index, today)
+    if d is None or (hasattr(d, "empty") and d.empty) or len(d) == 0:
         return []
     d = d.copy()
     d["ts"] = pd.to_datetime(d["timestamp"])

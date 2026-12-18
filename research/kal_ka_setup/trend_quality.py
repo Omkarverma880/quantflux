@@ -25,7 +25,7 @@ except Exception:   # pragma: no cover
     pd = None
 
 
-def build(index: str, today: date) -> dict:
+def build(index: str, today: date, broker=None) -> dict:
     if pd is None:
         return {"ok": False, "why": "pandas not available"}
     try:
@@ -34,7 +34,13 @@ def build(index: str, today: date) -> dict:
                         columns=["timestamp", "open", "high", "low", "close"])
     except Exception as exc:
         return {"ok": False, "why": f"intraday fetch failed: {exc}"[:200]}
-    if intra is None or intra.empty:
+    # Broker fallback — matches intraday.py behaviour: when today's bars
+    # aren't in market_store yet, pull them from Zerodha so the card isn't
+    # empty mid-session.
+    if (intra is None or intra.empty) and broker is not None:
+        from research.kal_ka_setup.intraday import _broker_minute_bars_today
+        intra = _broker_minute_bars_today(broker, index, today)
+    if intra is None or (hasattr(intra, "empty") and intra.empty) or len(intra) == 0:
         return {"ok": False, "why": "no intraday bars"}
     intra = intra.copy()
     intra["ts"] = pd.to_datetime(intra["timestamp"])

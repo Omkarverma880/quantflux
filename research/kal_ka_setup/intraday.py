@@ -18,16 +18,30 @@ except Exception:   # pragma: no cover
     np = None; pd = None
 
 
-def _bars(index: str, day: date):
+def _bars(index: str, day: date, broker=None):
+    """1-min OHLCV for ``index`` on ``day``.
+
+    Primary source: market_store. If market_store hasn't got today's bars
+    yet (common when the ingestor runs behind the live session) and a
+    broker is supplied, fall back to Zerodha's historical API so the
+    live cards don't sit empty during trading hours.
+    """
     if pd is None:
         return None
+    d = None
     try:
         from research.market_store import store as MS
         d = MS.read("spot", index, day.isoformat(), day.isoformat(),
                     columns=["timestamp", "open", "high", "low", "close", "volume"])
     except Exception:
-        return None
+        d = None
     if d is None or d.empty:
+        # Broker fallback — only for today, only when a broker is available.
+        if broker is not None:
+            from datetime import date as _date
+            if day == _date.today():
+                d = _broker_minute_bars_today(broker, index, day)
+    if d is None or len(d) == 0:
         return None
     d = d.copy()
     d["ts"] = pd.to_datetime(d["timestamp"])
@@ -35,8 +49,49 @@ def _bars(index: str, day: date):
     d["minute"] = d["ts"].dt.hour * 60 + d["ts"].dt.minute
     d["tp"] = (d["high"].astype(float) + d["low"].astype(float)
                + d["close"].astype(float)) / 3.0
-    d["vol"] = d["volume"].fillna(0).astype(float)
+    d["vol"] = d["volume"].fillna(0).astype(float) if "volume" in d.columns else 0.0
     return d
+
+
+def _broker_minute_bars_today(broker, index: str, day: date):
+    """Fetch today's 1-min index spot bars from Zerodha. Returns a
+    DataFrame matching market_store's schema (``timestamp, open, high,
+    low, close, volume``) or None on any failure."""
+    if pd is None:
+        return None
+    try:
+        from research.oi_lab import indices as _IX
+        from datetime import datetime as _dt
+        cfg = _IX.get(index)
+        spot_key = cfg["spot"]
+        q = (broker.get_quote([spot_key]) or {}).get(spot_key) or {}
+        tok = int(q.get("instrument_token") or 0)
+        if tok <= 0:
+            return None
+        kite = getattr(broker, "kite", None)
+        if kite is None:
+            return None
+        start_dt = _dt(day.year, day.month, day.day, 9, 15)
+        end_dt   = _dt(day.year, day.month, day.day, 15, 30)
+        bars = kite.historical_data(tok, start_dt, end_dt, "minute", continuous=False)
+    except Exception:
+        return None
+    if not bars:
+        return None
+    rows = []
+    for b in bars:
+        ts = b.get("date") or b.get("timestamp")
+        if ts is None:
+            continue
+        rows.append({"timestamp": ts,
+                     "open": float(b.get("open") or 0),
+                     "high": float(b.get("high") or 0),
+                     "low":  float(b.get("low")  or 0),
+                     "close": float(b.get("close") or 0),
+                     "volume": float(b.get("volume") or 0)})
+    if not rows:
+        return None
+    return pd.DataFrame(rows)
 
 
 def _vwap(d) -> dict:
@@ -122,9 +177,13 @@ def _prev_day(index: str, today: date) -> dict:
             "pdh": high, "pdl": low, "pdc": close, "pdv": pdv}
 
 
-def build(index: str, today: date) -> dict:
-    """One call for every intraday level the UI shows."""
-    d = _bars(index, today)
+def build(index: str, today: date, broker=None) -> dict:
+    """One call for every intraday level the UI shows.
+
+    ``broker`` is optional; when supplied, missing market_store bars for
+    today fall back to a direct Zerodha historical-API read so the live
+    cards stay populated during the session."""
+    d = _bars(index, today, broker=broker)
     return {
         "ok": d is not None and not d.empty,
         "today": today.isoformat(),

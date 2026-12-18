@@ -244,6 +244,15 @@ def _walk_day(db, index: str, day: date, ix_cfg: dict,
         sess["score_regime"] = "NEUTRAL"
         sess["outcome"] = "SKIP_NEUTRAL_SCORE"
         return sess, None
+    # direction toggles
+    if sess["direction"] == "CE" and not bool(ix_cfg.get("long_enabled", True)):
+        sess["outcome"] = "SKIP_FLAT_GAP"
+        sess["note"] = "LONG disabled in config — score was positive"
+        return sess, None
+    if sess["direction"] == "PE" and not bool(ix_cfg.get("short_enabled", True)):
+        sess["outcome"] = "SKIP_FLAT_GAP"
+        sess["note"] = "SHORT disabled in config — score was negative"
+        return sess, None
 
     # 6) walk 09:20..entry_cutoff for a strict break.
     # Spec §6: "First post-09:19 spot OBSERVATION strictly greater than ORH"
@@ -277,19 +286,71 @@ def _walk_day(db, index: str, day: date, ix_cfg: dict,
         sess["note"] = "no bar after breakout minute to fill entry"
         return sess, None
 
-    # 8) exit = close of the last bar at or before sqoff_min
-    exit_bar_minute, exit_price = _last_close_at_or_before(bars_by_min, sqoff_min)
-    if exit_bar_minute is None:
-        sess["outcome"] = "EXIT_EXCEPTION"
-        sess["note"] = "no bar at or before square-off time"
-        return sess, None
+    # 8) Resolve the option / future leg with its full minute-by-minute
+    # premium series — we need the series (not just entry+exit prints) so
+    # we can walk forward and honour an SL / TGT / max-hold set in config.
+    leg = _resolve_leg(index, day, direction, breakout["spot"],
+                       entry_bar_minute, sqoff_min,
+                       product=product, itm_points=itm_pts,
+                       full_series=True)
 
-    # 9) Build the trade — spot leg always; option leg if available.
+    sl_cfg      = (ix_cfg.get("stop_loss") or {})
+    tg_cfg      = (ix_cfg.get("target")    or {})
+    max_hold    = int(ix_cfg.get("max_hold_min") or 0)
+    sl_on       = bool(sl_cfg.get("enabled"))
+    tg_on       = bool(tg_cfg.get("enabled"))
+
+    exit_bar_minute = None; exit_price = None; exit_reason = "EOD"
+    exit_leg_price = None
+
+    # Walk per-minute across the hold window to find the earliest exit
+    # among {SL hit, TGT hit, max_hold, sqoff}. Uses the option series
+    # when available (so SL / TGT are honoured in PREMIUM units); falls
+    # back to spot for the futures proxy.
+    entry_leg = leg.get("entry_leg_price")
+    series = leg.get("leg_series") or {}            # {minute: {open,high,low,close}}
+    for m in range(entry_bar_minute, sqoff_min + 1):
+        # max hold first (compares against minutes since entry)
+        if max_hold and (m - entry_bar_minute) >= max_hold:
+            exit_bar_minute = m; exit_reason = "MAX_HOLD"; break
+        # SL / TGT on OPTION PREMIUM when we have it
+        if (sl_on or tg_on) and entry_leg and m in series:
+            bar = series[m]
+            lo, hi, cl = float(bar["low"]), float(bar["high"]), float(bar["close"])
+            # bought-leg P&L: exit > entry → gain
+            if sl_on:
+                sl_lvl = _risk_level(entry_leg, sl_cfg, is_stop=True)
+                if sl_lvl is not None and lo <= sl_lvl:
+                    exit_bar_minute = m; exit_reason = "SL"
+                    exit_leg_price = sl_lvl; break
+            if tg_on:
+                tg_lvl = _risk_level(entry_leg, tg_cfg, is_stop=False)
+                if tg_lvl is not None and hi >= tg_lvl:
+                    exit_bar_minute = m; exit_reason = "TGT"
+                    exit_leg_price = tg_lvl; break
+    if exit_bar_minute is None:
+        # EOD fallback: close of last bar at or before sqoff_min
+        exit_bar_minute, exit_price = _last_close_at_or_before(bars_by_min, sqoff_min)
+        if exit_bar_minute is None:
+            sess["outcome"] = "EXIT_EXCEPTION"
+            sess["note"] = "no bar at or before square-off time"
+            return sess, None
+    else:
+        exit_bar = bars_by_min.get(exit_bar_minute)
+        exit_price = float(exit_bar["close"]) if exit_bar is not None else entry_price
+
+    # If we exited on option SL/TGT, pin the leg price to that level.
+    if exit_leg_price is None and exit_bar_minute in series:
+        exit_leg_price = float(series[exit_bar_minute]["close"])
+    if exit_leg_price is None:
+        exit_leg_price = leg.get("exit_leg_price")
+
     trade = {"trading_date": day.isoformat(), "index": index,
              "product": product, "direction": direction,
              "mode": "backtest",
              "entry_minute": entry_bar_minute, "entry_spot": entry_price,
              "exit_minute":  exit_bar_minute,  "exit_spot":  exit_price,
+             "exit_reason":  exit_reason,
              "breakout_minute": breakout["minute"],
              "breakout_spot":   breakout["spot"],
              "orh": orh, "orl": orl,
@@ -301,20 +362,27 @@ def _walk_day(db, index: str, day: date, ix_cfg: dict,
     dir_sign = 1 if direction == "CE" else -1
     trade["gross_spot_points"] = round((exit_price - entry_price) * dir_sign, 2)
 
-    leg = _resolve_leg(index, day, direction, breakout["spot"],
-                       entry_bar_minute, exit_bar_minute,
-                       product=product, itm_points=itm_pts)
-    trade.update(leg)
+    # fold the leg metadata back in but overwrite exit_leg_price with our
+    # SL/TGT-aware pick, and drop the raw series from the response payload.
+    for k, v in leg.items():
+        if k == "leg_series":
+            continue
+        if k == "exit_leg_price":
+            trade["exit_leg_price"] = exit_leg_price
+        else:
+            trade[k] = v
 
-    # ₹ PnL
+    # ₹ PnL — per-index costs from config (fallback to run-level override)
     qty = int(trade.get("lot_size") or FALLBACK_LOT_SIZE.get(index, 1)) * lots
     trade["qty"] = qty
+    _cost = float(ix_cfg.get("cost_per_unit_inr", cost_per_unit))
+    _slip = float(ix_cfg.get("slippage_inr", 0.0))
     if trade.get("entry_leg_price") is not None and trade.get("exit_leg_price") is not None:
         gross_pts = round(trade["exit_leg_price"] - trade["entry_leg_price"], 2)
         trade["gross_leg_pts"] = gross_pts
         gross_inr = round(gross_pts * qty, 2)
         trade["gross_pnl_inr"] = gross_inr
-        charges = round(cost_per_unit * qty, 2)
+        charges = round((_cost + _slip) * qty, 2)
         trade["charges_inr"] = charges
         trade["net_pnl_inr"] = round(gross_inr - charges, 2)
         trade["result"] = ("WIN" if trade["net_pnl_inr"] > 0
@@ -415,12 +483,30 @@ def _last_close_at_or_before(bars_by_min: dict,
 
 
 # ── option / future leg resolution ────────────────────────────────────
+def _risk_level(entry: float, risk: dict, is_stop: bool) -> Optional[float]:
+    """Price at which SL (is_stop=True) or TGT (is_stop=False) triggers.
+    Units: ``premium_pct`` (% of entry) or ``premium_pts`` (rupees)."""
+    try:
+        v = float(risk.get("value") or 0)
+        if v <= 0: return None
+        unit = str(risk.get("unit") or "premium_pct")
+        delta = entry * (v / 100.0) if unit == "premium_pct" else v
+        return round(entry - delta, 2) if is_stop else round(entry + delta, 2)
+    except Exception:
+        return None
+
+
 def _resolve_leg(index: str, day: date, direction: str, ref_spot: float,
                  entry_min: int, exit_min: int,
-                 product: str, itm_points: int = 0) -> dict:
+                 product: str, itm_points: int = 0,
+                 full_series: bool = False) -> dict:
     """Return the option-leg bits of the trade dict. For futures we proxy
     with spot (within 0.1% on an index future intraday) so the user has a
-    working ₹ P&L without an F futures history store."""
+    working ₹ P&L without an F futures history store.
+
+    When ``full_series`` is True, the dict also carries ``leg_series``, a
+    ``{minute: {open,high,low,close}}`` map between entry and sqoff so the
+    backtest can walk SL/TGT bar-by-bar."""
     if product == "future":
         # Use spot as the fill proxy — the user can refine with a futures
         # history store later, same shape of calls.
@@ -489,13 +575,24 @@ def _resolve_leg(index: str, day: date, direction: str, ref_spot: float,
     exit_px  = float(exit_row["close"]) if exit_row is not None else None
     # lot size not in options file — use index-level default
     lot_size = FALLBACK_LOT_SIZE.get(index, 1)
-    return {"leg_source": "market_store",
-            "tradingsymbol": f"{index} {expiry.strftime('%d-%b-%Y').upper()} {int(strike)} {direction}",
-            "exchange": "NFO" if index != "SENSEX" else "BFO",
-            "strike": float(strike), "expiry": expiry.isoformat(),
-            "lot_size": lot_size,
-            "entry_leg_price": entry_px, "exit_leg_price": exit_px,
-            "leg_note": None}
+    out = {"leg_source": "market_store",
+           "tradingsymbol": f"{index} {expiry.strftime('%d-%b-%Y').upper()} {int(strike)} {direction}",
+           "exchange": "NFO" if index != "SENSEX" else "BFO",
+           "strike": float(strike), "expiry": expiry.isoformat(),
+           "lot_size": lot_size,
+           "entry_leg_price": entry_px, "exit_leg_price": exit_px,
+           "leg_note": None}
+    if full_series:
+        series = {}
+        for m, r in by_m.items():
+            if m < entry_min or m > exit_min:
+                continue
+            series[int(m)] = {
+                "open":  float(r["open"]),  "high":  float(r["high"]),
+                "low":   float(r["low"]),   "close": float(r["close"]),
+            }
+        out["leg_series"] = series
+    return out
 
 
 def _unavailable(index: str) -> dict:

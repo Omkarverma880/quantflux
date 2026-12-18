@@ -507,9 +507,15 @@ function LedgerTable({ data }) {
       title={`Trades (${data.count}) — option P&L`}
       tip="Strike / Buy@ / Sell@ / OptPts / ₹ PnL — the actual option bought, its entry and exit premium, points, and rupee P&L. Index columns are audit-only and hidden by default — toggle them on if you want to see what the underlying did.">
       <div className="flex items-center justify-between mb-2">
-        <div className="text-[11px] text-gray-500">
+        <div className="text-[11px] text-gray-500 max-w-[80%]">
           Buy@ / Sell@ are the option's premium per unit. OptPts = Sell − Buy − costs. ₹ PnL = OptPts × Qty.
           Rows where the premium could not be sourced (backtest without option data) show — in those cells.
+          <br />
+          <span className="text-amber-300/80">
+            Note: the SL/TGT in the Settings tab are in INDEX points (spot movement), not in option premium.
+            A NIFTY 55-pt SL means the trade closes when spot moves against you by 55 pts — the matching
+            premium loss will be ≈ delta × 55 (e.g. ~27 pts on an ATM option).
+          </span>
         </div>
         <button
           type="button"
@@ -1107,14 +1113,16 @@ function IndexSettingsCard({ idx, v, mode = 'paper', onMode, setIdx, setIdxNeste
           <NumField value={v.exit_score_short} min={-100} max={100} step={1} width="w-12"
             onChange={(x) => setIdx({ exit_score_short: x })} />
         </Row>
-        <Row label="Stop loss (pts)">
+        <Row label={<span>Stop loss <span className="text-amber-400/80">(INDEX pts)</span></span>}
+             hint="Compared against INDEX spot movement from entry, not option premium. For a NIFTY SHORT, SL fires when spot rises by this many pts above entry_spot — the option premium you see in the ledger can therefore move by delta × pts, not pts directly.">
           <div className="flex items-center gap-1">
             <Toggle on={!!v.stop_loss?.enabled} onChange={(x) => setIdxNested('stop_loss', { enabled: x })} />
             <NumField value={v.stop_loss?.points} min={0} max={10000} step={5} width="w-14"
               disabled={!v.stop_loss?.enabled} onChange={(x) => setIdxNested('stop_loss', { points: x })} />
           </div>
         </Row>
-        <Row label="Target (pts)">
+        <Row label={<span>Target <span className="text-amber-400/80">(INDEX pts)</span></span>}
+             hint="Compared against INDEX spot movement from entry, not option premium (same semantics as the SL).">
           <div className="flex items-center gap-1">
             <Toggle on={!!v.target?.enabled} onChange={(x) => setIdxNested('target', { enabled: x })} />
             <NumField value={v.target?.points} min={0} max={10000} step={5} width="w-14"
