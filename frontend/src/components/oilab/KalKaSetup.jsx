@@ -640,22 +640,23 @@ function Kbd({ children }) {
 /**
  * Format a server timestamp in IST (Asia/Kolkata, UTC+5:30).
  *
- * Why not just `new Date(x).toLocaleTimeString()`? The server writes
- * naive-IST timestamps (no timezone suffix). Browsers then parse the
- * string as *local* (often UTC in a cloud browser / VPN / mobile set to
- * UTC), which shows "05:24 AM" for a trade actually opened at 10:54 IST.
- * We force Asia/Kolkata so the market clock in the UI always matches the
- * exchange clock, regardless of where the browser lives.
+ * The server writes naive-UTC timestamps via ``datetime.utcnow()`` — a
+ * value like "2026-12-19T05:31:00" with NO timezone suffix. ECMAScript
+ * parses a naked local-looking ISO string as the BROWSER's local time,
+ * which is wrong twice over: wrong instant on anything but UTC browsers,
+ * and wrong display on anything but IST browsers. So:
+ *   1. If the string carries a Z or ±HH:MM, trust it.
+ *   2. Otherwise append 'Z' — the server's convention — so we anchor it
+ *      to the right instant in time.
+ *   3. Always format with ``timeZone: 'Asia/Kolkata'`` so the shown
+ *      clock matches the exchange clock, whatever the browser's locale.
  */
 function fmtIST(raw) {
   if (!raw) return '—';
   try {
-    // If the server string already ends in Z or an explicit offset, Date
-    // parses it correctly; otherwise assume it's IST (the engine's wall
-    // clock) and attach +05:30 so the Date represents the right instant.
     let s = String(raw);
     const hasTz = /[zZ]|[+-]\d\d:?\d\d$/.test(s);
-    const d = new Date(hasTz ? s : s + '+05:30');
+    const d = new Date(hasTz ? s : s + 'Z');
     if (Number.isNaN(d.getTime())) return String(raw);
     return d.toLocaleTimeString('en-IN', {
       hour: '2-digit', minute: '2-digit',
