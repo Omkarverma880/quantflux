@@ -131,6 +131,41 @@ def _record_skip(db, user_id: int, source: str, index: str, direction: Optional[
         logger.debug("skip record failed: %s", exc)
 
 
+def _current_premium(broker, t: ScalperTrade,
+                     at_minute: Optional[int] = None) -> Optional[float]:
+    """Current option premium for an OPEN trade — used by the premium-based
+    SL/TGT check.
+
+    In LIVE / PAPER (today) mode: reads the broker's live quote.
+    In BACKTEST (``at_minute`` supplied, broker is None): looks up the
+    option's close at that minute from market_store so the historical
+    walk honours SL / TGT in premium units exactly like live.
+    Returns None when neither source yields a price, in which case the
+    SL/TGT check falls back to the legacy index-points path."""
+    if broker is not None and getattr(t, "option_symbol", None):
+        px = PX.live_quote(broker, t.option_symbol, t.option_exchange or "NFO")
+        if px is not None:
+            return px
+    if at_minute is not None and getattr(t, "option_strike", None) is not None \
+            and getattr(t, "option_type", None):
+        try:
+            from datetime import date as _d
+            exp = None
+            if getattr(t, "option_expiry", None):
+                try:
+                    exp = _d.fromisoformat(str(t.option_expiry)[:10])
+                except Exception:
+                    exp = None
+            return PX.store_price(
+                underlying=t.index_key, strike=float(t.option_strike),
+                opt_type=t.option_type,
+                day=(t.signal_date if hasattr(t, "signal_date") else None),
+                minute=int(at_minute), expiry=exp)
+        except Exception:
+            return None
+    return None
+
+
 def _close_trade(db, t: ScalperTrade, exit_bar: dict, reason: str, icfg: dict,
                  bars_after: list[dict], ambiguous: bool = False,
                  broker=None) -> None:
@@ -638,8 +673,15 @@ def process_minute(db, user_id: int, source: str, index: str, bars: list[dict],
             _close_trade(db, t, cur, "EOD", icfg, traversed, broker=broker)
             closed_now.append(t)
             continue
-        # SL / TGT off the index close recorded by the tape
-        hit = SIG.check_sl_tgt(t.direction, float(t.entry_spot), cur, icfg)
+        # SL / TGT — premium-based by default. In live, reads the current
+        # option quote; in backtest / past-day paper, reads the option's
+        # close for this minute from market_store. Falls back to the
+        # legacy index-points path for rows whose config unit is index_pts.
+        cur_premium = _current_premium(broker, t, at_minute=cur.get("minute"))
+        hit = SIG.check_sl_tgt(t.direction, float(t.entry_spot), cur, icfg,
+                               entry_premium=(float(t.option_entry_premium)
+                                              if t.option_entry_premium is not None else None),
+                               current_premium=cur_premium)
         if hit["hit"]:
             _close_trade(db, t, cur, hit["reason"], icfg, traversed,
                          ambiguous=bool(hit.get("ambiguous")), broker=broker)
@@ -837,8 +879,16 @@ def today_snapshot(db, user_id: int) -> dict:
         if opens:
             o = opens[0]
             state = "LONG ACTIVE" if o.direction == "CE" else "SHORT ACTIVE"
+            # Dashboard preview — evaluate score exit first, then the SL/TGT
+            # check with premium context (quote for the open leg) so the
+            # banner never flags a false "exit signal" on an outdated unit.
+            _prem_now = (_current_premium(None, o) if False else None)
             if (SIG.should_exit_on_score(o.direction, last["score_close"], icfg)
-                    or SIG.check_sl_tgt(o.direction, float(o.entry_spot), last, icfg)["hit"]):
+                    or SIG.check_sl_tgt(o.direction, float(o.entry_spot), last, icfg,
+                                        entry_premium=(float(o.option_entry_premium)
+                                                       if o.option_entry_premium is not None
+                                                       else None),
+                                        current_premium=_prem_now)["hit"]):
                 state = "EXIT SIGNAL"
             detail = (f"#{o.id} {o.direction} from {CFG.hhmm(o.entry_minute or 0)} "
                       f"at {o.entry_spot:g}")

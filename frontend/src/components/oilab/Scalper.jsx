@@ -113,6 +113,33 @@ function NumField({ value, onChange, step = 1, min, max, disabled = false, width
 
 /** Distinct On/Off pill — green bordered + glowing dot when ON, red bordered + hollow
  * dot when OFF. The two states must never look like the same resting button. */
+/**
+ * Premium-first SL/TGT field: {enabled, unit, value}.
+ * Units: premium_pct (% of entry premium) | premium_pts (₹/unit) | index_pts (legacy).
+ * Legacy configs loaded with only `points` come back as {unit: 'index_pts', value: points}.
+ */
+function RiskField({ v, setter }) {
+  const d = v || { enabled: false, unit: 'premium_pct', value: 30 };
+  const unit = d.unit || (d.points != null && d.value == null ? 'index_pts' : 'premium_pct');
+  const val = d.value != null ? d.value : d.points;
+  return (
+    <div className="flex items-center gap-1">
+      <Toggle on={!!d.enabled} onChange={(x) => setter({ enabled: x })} />
+      <NumField value={val} min={0} max={10000} step={unit === 'premium_pct' ? 1 : 5} width="w-14"
+        disabled={!d.enabled}
+        onChange={(x) => setter({ value: x, points: x })} />
+      <select value={unit}
+        onChange={(e) => setter({ unit: e.target.value })}
+        disabled={!d.enabled}
+        className="bg-surface-1 border border-surface-3 rounded text-[10px] px-1 py-0.5 text-gray-200 disabled:opacity-40">
+        <option value="premium_pct">% prem</option>
+        <option value="premium_pts">prem pts</option>
+        <option value="index_pts">index pts (legacy)</option>
+      </select>
+    </div>
+  );
+}
+
 function Toggle({ on, onChange, disabled = false, labels = ['On', 'Off'] }) {
   const base = 'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-semibold border-2 transition';
   const cls = on
@@ -357,8 +384,15 @@ function describeExits(icfg) {
   const h = icfg.max_hold || {};
   if (h.unit === 'expiry') bits.push('hold to expiry');
   else if (h.unit) bits.push(`${h.value}${h.unit[0]}`);
-  if (icfg.stop_loss?.enabled) bits.push(`SL ${icfg.stop_loss.points}`);
-  if (icfg.target?.enabled) bits.push(`TGT ${icfg.target.points}`);
+  const _ru = (r) => {
+    const u = r?.unit || (r?.points != null && r?.value == null ? 'index_pts' : 'premium_pct');
+    const n = r?.value != null ? r.value : r?.points;
+    if (u === 'premium_pct') return `${n}%`;
+    if (u === 'premium_pts') return `₹${n}`;
+    return `${n} idx`;
+  };
+  if (icfg.stop_loss?.enabled) bits.push(`SL ${_ru(icfg.stop_loss)}`);
+  if (icfg.target?.enabled)    bits.push(`TGT ${_ru(icfg.target)}`);
   return bits.join(' · ');
 }
 
@@ -511,10 +545,11 @@ function LedgerTable({ data }) {
           Buy@ / Sell@ are the option's premium per unit. OptPts = Sell − Buy − costs. ₹ PnL = OptPts × Qty.
           Rows where the premium could not be sourced (backtest without option data) show — in those cells.
           <br />
-          <span className="text-amber-300/80">
-            Note: the SL/TGT in the Settings tab are in INDEX points (spot movement), not in option premium.
-            A NIFTY 55-pt SL means the trade closes when spot moves against you by 55 pts — the matching
-            premium loss will be ≈ delta × 55 (e.g. ~27 pts on an ATM option).
+          <span className="text-emerald-300/80">
+            SL/TGT now default to <b>option premium</b> units (% or ₹) — exits fire off the actual premium
+            you'd see in the ledger, not an index-spot proxy. Legacy configs that had only "points" load as
+            <b> index pts (legacy)</b> and keep behaving exactly as before; change the unit in the Settings
+            tab to switch to the new premium mode.
           </span>
         </div>
         <button
@@ -1113,21 +1148,13 @@ function IndexSettingsCard({ idx, v, mode = 'paper', onMode, setIdx, setIdxNeste
           <NumField value={v.exit_score_short} min={-100} max={100} step={1} width="w-12"
             onChange={(x) => setIdx({ exit_score_short: x })} />
         </Row>
-        <Row label={<span>Stop loss <span className="text-amber-400/80">(INDEX pts)</span></span>}
-             hint="Compared against INDEX spot movement from entry, not option premium. For a NIFTY SHORT, SL fires when spot rises by this many pts above entry_spot — the option premium you see in the ledger can therefore move by delta × pts, not pts directly.">
-          <div className="flex items-center gap-1">
-            <Toggle on={!!v.stop_loss?.enabled} onChange={(x) => setIdxNested('stop_loss', { enabled: x })} />
-            <NumField value={v.stop_loss?.points} min={0} max={10000} step={5} width="w-14"
-              disabled={!v.stop_loss?.enabled} onChange={(x) => setIdxNested('stop_loss', { points: x })} />
-          </div>
+        <Row label="Stop loss"
+             hint="Default unit is PREMIUM % (of entry premium). Switch to premium pts (₹/unit) for a fixed rupee stop, or to index pts for the legacy index-spot behaviour.">
+          <RiskField v={v.stop_loss} setter={(patch) => setIdxNested('stop_loss', patch)} />
         </Row>
-        <Row label={<span>Target <span className="text-amber-400/80">(INDEX pts)</span></span>}
-             hint="Compared against INDEX spot movement from entry, not option premium (same semantics as the SL).">
-          <div className="flex items-center gap-1">
-            <Toggle on={!!v.target?.enabled} onChange={(x) => setIdxNested('target', { enabled: x })} />
-            <NumField value={v.target?.points} min={0} max={10000} step={5} width="w-14"
-              disabled={!v.target?.enabled} onChange={(x) => setIdxNested('target', { points: x })} />
-          </div>
+        <Row label="Target"
+             hint="Default unit is PREMIUM % (of entry premium). Same options as the stop loss.">
+          <RiskField v={v.target} setter={(patch) => setIdxNested('target', patch)} />
         </Row>
         <Row label="Max hold">
           <div className="flex items-center gap-1">

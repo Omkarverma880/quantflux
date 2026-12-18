@@ -107,15 +107,29 @@ def hold_expired(entry_minute: int, entry_date, now_minute: int, now_date,
     return now_minute - entry_minute >= mins
 
 
-def check_sl_tgt(direction: str, entry_spot: float, bar: dict, icfg: dict) -> dict:
-    """Return the exit (if any) triggered by the index price moving through SL or TGT.
+def check_sl_tgt(direction: str, entry_spot: float, bar: dict, icfg: dict,
+                 entry_premium: Optional[float] = None,
+                 current_premium: Optional[float] = None) -> dict:
+    """Return the exit (if any) triggered by SL or TGT.
 
-    bar['spot_high'] / bar['spot_low'] are optional. When only `spot` (close) is given
-    we check against that close, which is what the OI Lab bias tape stores (index CLOSE
-    at the minute). This is conservative — a move touched only intra-minute between
-    tape writes is not visible.
+    Unit selection per config:
+      * ``premium_pct`` — level is ``entry_premium × (1 ± value%)``.
+        Needs current_premium (we compare the mark against the level).
+      * ``premium_pts`` — level is ``entry_premium ± value``. Same input.
+      * ``index_pts``  — legacy: compared against bar['spot_high/low/close']
+        the same way this function worked before this change.
 
-    When both SL and TGT would fire inside the same candle, SL is taken (ambiguous).
+    For premium modes, a BOUGHT option (CE or PE) loses when premium falls
+    and wins when premium rises. Direction doesn't flip the comparison —
+    the direction is already baked into the leg we bought.
+
+    For index_pts mode, the old sign convention is kept exactly:
+      CE: SL when spot falls, TGT when spot rises
+      PE: SL when spot rises, TGT when spot falls
+
+    bar['spot_high'] / bar['spot_low'] are optional. When only `spot`
+    (close) is given we check against the close.
+    When both SL and TGT would fire inside the same candle, SL is taken.
     """
     sl = icfg.get("stop_loss") or {}
     tgt = icfg.get("target") or {}
@@ -123,8 +137,42 @@ def check_sl_tgt(direction: str, entry_spot: float, bar: dict, icfg: dict) -> di
     tgt_on = bool(tgt.get("enabled"))
     if not (sl_on or tgt_on):
         return {"hit": False}
-    sl_pts = float(sl.get("points") or 0)
-    tgt_pts = float(tgt.get("points") or 0)
+
+    def _unit_of(r):
+        u = str(r.get("unit", "")).lower()
+        # legacy configs saved with only {enabled, points} — treat as index_pts
+        if u not in ("premium_pct", "premium_pts", "index_pts"):
+            return "index_pts"
+        return u
+
+    sl_unit = _unit_of(sl)
+    tgt_unit = _unit_of(tgt)
+    sl_val = float(sl.get("value") if sl.get("value") is not None else sl.get("points") or 0)
+    tgt_val = float(tgt.get("value") if tgt.get("value") is not None else tgt.get("points") or 0)
+
+    # ── Premium-based SL / TGT (preferred) ────────────────────────────
+    # Any premium unit requires entry_premium + current_premium. If either
+    # is missing we skip that leg of the check and leave only the legacy
+    # index check active, so a tick with no quote never fires a bogus SL.
+    def _premium_level(unit: str, val: float, is_stop: bool) -> Optional[float]:
+        if entry_premium is None or entry_premium <= 0:
+            return None
+        delta = entry_premium * (val / 100.0) if unit == "premium_pct" else val
+        return round(entry_premium - delta if is_stop else entry_premium + delta, 2)
+
+    sl_hit = False; tgt_hit = False
+    sl_level = tgt_level = None
+
+    if sl_on and sl_unit in ("premium_pct", "premium_pts"):
+        lvl = _premium_level(sl_unit, sl_val, is_stop=True)
+        if lvl is not None and current_premium is not None and current_premium <= lvl:
+            sl_hit = True; sl_level = lvl
+    if tgt_on and tgt_unit in ("premium_pct", "premium_pts"):
+        lvl = _premium_level(tgt_unit, tgt_val, is_stop=False)
+        if lvl is not None and current_premium is not None and current_premium >= lvl:
+            tgt_hit = True; tgt_level = lvl
+
+    # ── Legacy INDEX-pts path (only for legs still on that unit) ─────
     hi = bar.get("spot_high")
     lo = bar.get("spot_low")
     close = bar.get("spot")
@@ -132,16 +180,21 @@ def check_sl_tgt(direction: str, entry_spot: float, bar: dict, icfg: dict) -> di
         hi = close
     if lo is None:
         lo = close
-    if direction == "CE":
-        sl_level = entry_spot - sl_pts
-        tgt_level = entry_spot + tgt_pts
-        sl_hit = sl_on and lo is not None and lo <= sl_level
-        tgt_hit = tgt_on and hi is not None and hi >= tgt_level
-    else:
-        sl_level = entry_spot + sl_pts
-        tgt_level = entry_spot - tgt_pts
-        sl_hit = sl_on and hi is not None and hi >= sl_level
-        tgt_hit = tgt_on and lo is not None and lo <= tgt_level
+    if sl_on and sl_unit == "index_pts" and not sl_hit:
+        if direction == "CE":
+            lvl = entry_spot - sl_val
+            if lo is not None and lo <= lvl: sl_hit = True; sl_level = lvl
+        else:
+            lvl = entry_spot + sl_val
+            if hi is not None and hi >= lvl: sl_hit = True; sl_level = lvl
+    if tgt_on and tgt_unit == "index_pts" and not tgt_hit:
+        if direction == "CE":
+            lvl = entry_spot + tgt_val
+            if hi is not None and hi >= lvl: tgt_hit = True; tgt_level = lvl
+        else:
+            lvl = entry_spot - tgt_val
+            if lo is not None and lo <= lvl: tgt_hit = True; tgt_level = lvl
+
     if sl_hit and tgt_hit:
         return {"hit": True, "reason": "STOP", "level": sl_level, "ambiguous": True}
     if sl_hit:

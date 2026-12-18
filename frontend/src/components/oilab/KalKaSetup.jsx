@@ -638,6 +638,35 @@ function Kbd({ children }) {
 }
 
 /**
+ * Format a server timestamp in IST (Asia/Kolkata, UTC+5:30).
+ *
+ * Why not just `new Date(x).toLocaleTimeString()`? The server writes
+ * naive-IST timestamps (no timezone suffix). Browsers then parse the
+ * string as *local* (often UTC in a cloud browser / VPN / mobile set to
+ * UTC), which shows "05:24 AM" for a trade actually opened at 10:54 IST.
+ * We force Asia/Kolkata so the market clock in the UI always matches the
+ * exchange clock, regardless of where the browser lives.
+ */
+function fmtIST(raw) {
+  if (!raw) return '—';
+  try {
+    // If the server string already ends in Z or an explicit offset, Date
+    // parses it correctly; otherwise assume it's IST (the engine's wall
+    // clock) and attach +05:30 so the Date represents the right instant.
+    let s = String(raw);
+    const hasTz = /[zZ]|[+-]\d\d:?\d\d$/.test(s);
+    const d = new Date(hasTz ? s : s + '+05:30');
+    if (Number.isNaN(d.getTime())) return String(raw);
+    return d.toLocaleTimeString('en-IN', {
+      hour: '2-digit', minute: '2-digit',
+      hour12: false, timeZone: 'Asia/Kolkata',
+    });
+  } catch {
+    return String(raw);
+  }
+}
+
+/**
  * SectionBanner — thin horizontal strip that labels the next block.
  * Added so Aaj Ka Setup's major sections (Microstructure, Trend Regime, Sizing)
  * are impossible to miss when scanning the page.
@@ -1382,8 +1411,8 @@ function TodaysCalls({ index, data, reload }) {
             <tbody>
               {rows.map((r) => (
                 <tr key={r.id} className="border-b border-surface-3/50">
-                  <td className="mono text-gray-400 px-1.5 py-1">
-                    {r.opened_at ? new Date(r.opened_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '—'}
+                  <td className="mono text-gray-400 px-1.5 py-1" title={r.opened_at || ''}>
+                    {r.opened_at ? fmtIST(r.opened_at) : '—'}
                   </td>
                   <td className="px-1.5 py-1">
                     <span className={`mono font-bold ${r.direction === 'CE' ? 'text-emerald-300' : 'text-red-300'}`}>

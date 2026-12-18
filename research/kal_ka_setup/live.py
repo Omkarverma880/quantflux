@@ -525,11 +525,12 @@ def build(db, broker, user_id: int, index: str,
     except Exception as exc:
         trend_quality = {"ok": False, "why": f"{type(exc).__name__}: {exc}"[:200]}
 
-    # NIFTY vs BANKNIFTY divergence
+    # NIFTY vs BANKNIFTY divergence — broker passed so today's live LTP
+    # fills in when market_store hasn't closed the day yet.
     divergence: dict = {}
     try:
         from research.kal_ka_setup import divergence as DV
-        divergence = DV.build(today)
+        divergence = DV.build(today, broker=broker)
     except Exception as exc:
         divergence = {"ok": False, "why": f"{type(exc).__name__}: {exc}"[:200]}
 

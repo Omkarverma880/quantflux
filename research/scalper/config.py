@@ -48,14 +48,17 @@ def _index_defaults(index: str) -> dict:
     entry_short = -40.0 if index != "SENSEX" else -45.0
     exit_long = 20.0 if index == "NIFTY" else (35.0 if index == "BANKNIFTY" else 30.0)
     exit_short = -20.0 if index == "NIFTY" else (-35.0 if index == "BANKNIFTY" else -30.0)
-    # SENSEX research candidate: 100 pt target, 75 pt stop. Others: SL/TGT off by default
-    # — they exit on the score, as per the master prompt.
+    # SL/TGT off by default — they exit on the score, as per the master prompt.
+    # NEW default unit is premium_pct so the numbers map directly to what the
+    # user actually sees in the trade ledger (option premium). Legacy configs
+    # loaded with a bare ``points`` field get migrated to ``index_pts`` so
+    # live behaviour never silently changes.
     if index == "SENSEX":
-        stop = {"enabled": False, "points": 75.0}
-        target = {"enabled": False, "points": 100.0}
+        stop   = {"enabled": False, "unit": "premium_pct", "value": 30.0, "points": 30.0}
+        target = {"enabled": False, "unit": "premium_pct", "value": 50.0, "points": 50.0}
     else:
-        stop = {"enabled": False, "points": 30.0}
-        target = {"enabled": False, "points": 50.0}
+        stop   = {"enabled": False, "unit": "premium_pct", "value": 30.0, "points": 30.0}
+        target = {"enabled": False, "unit": "premium_pct", "value": 50.0, "points": 50.0}
     # NIFTY 20 min hold, SENSEX & BANKNIFTY 30 min — the user named these in the prompt.
     hold_val = 20 if index == "NIFTY" else 30
     return {
@@ -117,12 +120,42 @@ def _minute(v, what: str, lo: int = SESSION_OPEN, hi: int = LATEST_SQUAREOFF) ->
     return max(lo, min(hi, n))
 
 
+RISK_UNITS = ("premium_pct", "premium_pts", "index_pts")
+
+
 def _clean_sl_tgt(v: dict, key: str, kind: str) -> dict:
+    """SL / TGT block: {enabled, unit, value}.
+
+    ``unit`` is ``premium_pct`` (% of entry premium), ``premium_pts``
+    (rupees per unit on the option leg), or ``index_pts`` (legacy — index
+    spot movement from entry_spot; retained so historical saved configs
+    don't silently change behaviour on load).
+
+    Backward compat: a config saved before this change only carries
+    ``points``. We migrate it on load — unit defaults to ``index_pts``
+    (preserving the old live behaviour) and ``value`` is copied from
+    ``points``. The engine honours whichever unit is set.
+    """
     v = dict(v or {})
-    pts = _num(v.get("points", 0), f"{key} {kind} points")
-    if pts < 0 or pts > 10000:
-        raise ValueError(f"{key} {kind} points must be between 0 and 10000")
-    return {"enabled": bool(v.get("enabled", False)), "points": round(pts, 2)}
+    # Migrate legacy {points: N} shape.
+    if "value" not in v and "points" in v:
+        v["value"] = v["points"]
+        v.setdefault("unit", "index_pts")
+    val = _num(v.get("value", 0), f"{key} {kind} value")
+    if val < 0 or val > 10000:
+        raise ValueError(f"{key} {kind} value must be between 0 and 10000")
+    unit = str(v.get("unit", "premium_pct")).lower()
+    if unit not in RISK_UNITS:
+        unit = "premium_pct"
+    return {
+        "enabled": bool(v.get("enabled", False)),
+        "unit": unit,
+        "value": round(val, 2),
+        # Keep ``points`` mirrored for backward compat — some older code
+        # paths (and the summary chip in the UI) read this field. It is
+        # authoritative only when unit == "index_pts".
+        "points": round(val, 2),
+    }
 
 
 def _clean_hold(v: dict, key: str) -> dict:
