@@ -423,18 +423,21 @@ def _place_market_buy(broker, trade, mode: str) -> dict:
         logger.debug("get_orders failed: %s", exc)
     # 2) place a fresh order
     try:
-        res = broker.place_order(
+        from core.broker import Exchange, OrderRequest, OrderSide, OrderType, ProductType
+        req = OrderRequest(
             tradingsymbol=trade.tradingsymbol,
-            exchange=trade.exchange,
-            transaction_type="BUY",
+            exchange=Exchange.BFO if str(trade.exchange).upper() == "BFO" else Exchange.NFO,
+            side=OrderSide.BUY,
             quantity=int(trade.qty),
-            order_type="MARKET",
-            product="NRML" if trade.product == "future" else "NRML",
+            order_type=OrderType.MARKET,
+            product=ProductType.NRML,
             tag=trade.entry_order_tag,
-            variety="regular",
         )
-        oid = str(res.get("order_id") if isinstance(res, dict) else res)
-        return {"ok": True, "order_id": oid}
+        res = broker.place_order(req)
+        oid = getattr(res, "order_id", None) or (res or {}).get("order_id")
+        if not oid:
+            return {"ok": False, "why": "broker returned no order id"}
+        return {"ok": True, "order_id": str(oid)}
     except Exception as exc:
         return {"ok": False, "why": f"place_order failed: {exc}"}
 
@@ -451,18 +454,21 @@ def _place_market_sell(broker, trade, qty: int, mode: str) -> dict:
     except Exception as exc:
         logger.debug("get_orders failed: %s", exc)
     try:
-        res = broker.place_order(
+        from core.broker import Exchange, OrderRequest, OrderSide, OrderType, ProductType
+        req = OrderRequest(
             tradingsymbol=trade.tradingsymbol,
-            exchange=trade.exchange,
-            transaction_type="SELL",
+            exchange=Exchange.BFO if str(trade.exchange).upper() == "BFO" else Exchange.NFO,
+            side=OrderSide.SELL,
             quantity=int(qty),
-            order_type="MARKET",
-            product="NRML",
+            order_type=OrderType.MARKET,
+            product=ProductType.NRML,
             tag=trade.exit_order_tag,
-            variety="regular",
         )
-        oid = str(res.get("order_id") if isinstance(res, dict) else res)
-        return {"ok": True, "order_id": oid}
+        res = broker.place_order(req)
+        oid = getattr(res, "order_id", None) or (res or {}).get("order_id")
+        if not oid:
+            return {"ok": False, "why": "broker returned no order id"}
+        return {"ok": True, "order_id": str(oid)}
     except Exception as exc:
         return {"ok": False, "why": f"place_order failed: {exc}"}
 
