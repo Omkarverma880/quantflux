@@ -1226,6 +1226,16 @@ function formOf(cfg) {
   return out;
 }
 
+// Send the risk block with its CURRENT unit. Dropping ``unit`` here would make
+// the backend's legacy-migration branch kick in and silently rewrite the saved
+// unit back to ``index_pts``. ``points`` is kept mirrored for older readers.
+function _riskPayload(r) {
+  const o = r || {};
+  const unit = o.unit || (o.points != null && o.value == null ? 'index_pts' : 'premium_pct');
+  const val = Number(o.value != null ? o.value : (o.points || 0));
+  return { enabled: !!o.enabled, unit, value: val, points: val };
+}
+
 function payloadOf(i) {
   // ``mode`` is deliberately omitted here — it is changed only through each index's
   // Paper/Live button (immediate save), matching the AutoTrade pattern so that saving
@@ -1240,8 +1250,8 @@ function payloadOf(i) {
     exit_score_long: Number(i.exit_score_long),
     exit_score_short: Number(i.exit_score_short),
     confirm_candles: Number(i.confirm_candles),
-    stop_loss: { enabled: !!i.stop_loss?.enabled, points: Number(i.stop_loss?.points || 0) },
-    target: { enabled: !!i.target?.enabled, points: Number(i.target?.points || 0) },
+    stop_loss: _riskPayload(i.stop_loss),
+    target: _riskPayload(i.target),
     max_hold: { unit: i.max_hold?.unit || 'minutes', value: Number(i.max_hold?.value || 0) },
     max_trades_per_day: Number(i.max_trades_per_day),
     max_open_positions: Number(i.max_open_positions),
