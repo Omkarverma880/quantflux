@@ -336,6 +336,13 @@ function AajKaCall({ index }) {
   const [unread, setUnread] = useState(false);
   const [livePulse, setLivePulse] = useState(null); // {spot, change, change_pct, at}
   const cardRef = useRef(null);
+  // Observe a zero-height sentinel ABOVE the sticky-strip insertion point, not
+  // the main card itself. Observing the card creates a feedback loop: when the
+  // sticky strip renders it pushes the card down past the rootMargin, the IO
+  // fires again, the strip vanishes, the card shifts back up, and the whole
+  // cycle rapidly flickers while scrolling. The sentinel's position is stable
+  // regardless of whether the strip is rendered, so the IO stays stable too.
+  const sentinelRef = useRef(null);
   const [showStickyStrip, setShowStickyStrip] = useState(false);
 
   useEffect(() => writePref(PREF.auto, auto), [auto]);
@@ -374,14 +381,16 @@ function AajKaCall({ index }) {
     return () => { alive = false; clearInterval(id); };
   }, [index]);
 
-  // IntersectionObserver for the sticky strip
+  // IntersectionObserver for the sticky strip — observes the sentinel above
+  // the strip insertion point so the strip's own rendering can never shift the
+  // observed element and re-trigger the IO (which would thrash the layout).
   useEffect(() => {
-    if (!cardRef.current || typeof IntersectionObserver === 'undefined') return undefined;
+    if (!sentinelRef.current || typeof IntersectionObserver === 'undefined') return undefined;
     const io = new IntersectionObserver(
       ([entry]) => setShowStickyStrip(!entry.isIntersecting),
-      { rootMargin: '-40px 0px 0px 0px' },
+      { rootMargin: '0px 0px 0px 0px' },
     );
-    io.observe(cardRef.current);
+    io.observe(sentinelRef.current);
     return () => io.disconnect();
   }, []);
 
@@ -501,7 +510,11 @@ function AajKaCall({ index }) {
 
   return (
     <div className={`space-y-3 ${isDense ? 'text-[11px]' : ''}`}>
-      {/* STICKY STRIP — appears when the main card scrolls out of view */}
+      {/* Sentinel — its position never shifts when the sticky strip renders
+          below it, so the IO stays stable (no layout-thrash flicker). */}
+      <div ref={sentinelRef} aria-hidden="true" style={{ height: 1, margin: 0, padding: 0 }} />
+
+      {/* STICKY STRIP — appears when the sentinel scrolls out of view */}
       {showStickyStrip && rec && (
         <StickyAajStrip index={index} rec={rec} live={livePulse} onDismiss={() => {
           setUnread(false);

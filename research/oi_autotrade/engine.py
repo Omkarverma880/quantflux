@@ -854,6 +854,36 @@ class Engine:
     def _settle_exit(self, db, broker, cfg, now, pos, snap) -> None:
         o = snap.order(order_id=pos.exit_order_id)
         if o is None:
+            # Zerodha's get_orders() only returns TODAY's orders. If the exit was
+            # placed on an earlier day, the record has rolled off and snap.order()
+            # can never find it again — the position would stay EXIT_PENDING forever.
+            # Fall back to the broker's current net holding: if zero of our symbol
+            # is held, the exit must have filled (ours or someone's); close at the
+            # last known price with a recovered-exit note. If we still hold it, the
+            # sell never worked — revert to OPEN so the user can try again.
+            if snap.orders() is None:
+                return                              # broker unreachable — try next tick
+            placed = pos.exit_placed_at or pos.updated_at or now
+            try:
+                age = (now - placed).total_seconds() if placed else 0
+            except Exception:
+                age = 0
+            if age < 300:                           # 5-min grace for brand-new orders
+                return
+            held = snap.net_qty(pos.tradingsymbol or "")
+            if held is None:
+                return                              # positions unreachable — try next tick
+            if held <= 0:
+                px = float(pos.ltp or pos.entry_price or 0)
+                self._closed(pos, px, pos.exit_reason or "RECOVERED", now,
+                             order_id=pos.exit_order_id)
+                _attention(pos, "the exit order was no longer visible at the broker and "
+                                "nothing is held — closed at the last known price")
+            else:
+                pos.state = "OPEN"
+                pos.exit_order_id = None
+                _attention(pos, "the exit order could not be found at the broker but the "
+                                "position is still held — reverted to open; retry the exit")
             return
         st = str(o.get("status") or "").upper()
         if st not in ("COMPLETE", "REJECTED", "CANCELLED"):
