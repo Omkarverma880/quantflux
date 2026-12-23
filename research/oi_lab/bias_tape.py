@@ -34,7 +34,7 @@ logger = get_logger("research.oi_lab.bias_tape")
 
 # Recording every listed index would mean a chain build per index per minute. These two are
 # the ones that are actually traded here; the rest can be added per call when wanted.
-DEFAULT_INDICES = ("NIFTY", "SENSEX")
+DEFAULT_INDICES = ("NIFTY", "SENSEX", "BANKNIFTY")
 
 TIMEFRAMES = (1, 5, 15, 30, 60)
 SESSION_OPEN = IX.SESSION_OPEN_MIN          # 09:15
