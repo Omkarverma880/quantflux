@@ -535,6 +535,22 @@ class Engine:
             _last_tick[user_id] = _time.time()
 
             today = now.date()
+
+            # Reap stale trades first — any OPEN / PENDING / SQUARE_OFF_PENDING
+            # row whose trading_date is older than today. Those are the ones that
+            # slipped past the EOD squareoff on their own day (usually because of
+            # the earlier place_order kwargs bug) and are now orphaned from the
+            # per-day session loop below. Running this on weekends too so the
+            # Monday open isn't greeted by Friday leftovers.
+            try:
+                self._reap_stale_trades(db, user_id, broker, today, now)
+            except Exception:
+                logger.exception("gso: reap stale trades failed for user %s", user_id)
+                try:
+                    db.rollback()
+                except Exception:
+                    pass
+
             if now.weekday() >= 5:
                 _status[user_id] = {"at": now.strftime("%H:%M:%S"),
                                     "indices": {}, "note": "weekend — no session"}
@@ -1109,18 +1125,98 @@ class Engine:
         return {"ok": True, "state": row.state}
 
     def manual_squareoff(self, db, user_id: int, broker, trade_id: int) -> dict:
-        from research.gap_score_orb.models import GsoTrade
+        from research.gap_score_orb.models import GsoTrade, GsoSession
         trade = (db.query(GsoTrade)
                    .filter(GsoTrade.id == trade_id,
                            GsoTrade.user_id == user_id).first())
         if trade is None:
             return {"ok": False, "why": "trade not found"}
-        if trade.state != "OPEN":
-            return {"ok": False, "why": f"trade is {trade.state}, not OPEN"}
+        if trade.state not in ("OPEN", "SQUARE_OFF_PENDING", "PENDING_ENTRY"):
+            return {"ok": False, "why": f"trade is {trade.state}, cannot square off"}
         now = IX.now_ist()
+        # SQUARE_OFF_PENDING: the first sell already went in but never settled.
+        # Force-close at the best-effort price instead of placing a second sell
+        # (that would risk a double-exit and short position).
+        if trade.state == "SQUARE_OFF_PENDING":
+            if trade.mode == "live" and broker is not None:
+                held = _held_qty(broker, trade.tradingsymbol)
+                if held is not None and held > 0:
+                    # Still held — the first sell truly didn't land. Try once more.
+                    self._fire_squareoff(db, broker, trade, now, reason="MANUAL_RETRY")
+                    db.commit()
+                    return {"ok": True, "state": trade.state,
+                            "message": "retry sell placed"}
+            self._force_close(db, broker, trade, now, reason="MANUAL_FORCE")
+            db.commit()
+            return {"ok": True, "state": trade.state,
+                    "message": "force-closed at last known price"}
         self._fire_squareoff(db, broker, trade, now, reason="MANUAL")
         db.commit()
         return {"ok": True, "state": trade.state}
+
+    def _force_close(self, db, broker, trade, now, reason: str) -> None:
+        """Close an OPEN / SQUARE_OFF_PENDING trade at the best-effort price.
+        Used by the stale reaper and by the manual force-close path."""
+        from research.gap_score_orb.models import GsoSession
+        px = None
+        if broker is not None:
+            try:
+                px = _current_leg_price(broker, trade)
+            except Exception:
+                px = None
+        if px is None or px <= 0:
+            px = trade.exit_fill_price or trade.entry_fill_price or 0
+        trade.exit_fill_price = round(float(px or 0), 2)
+        if broker is not None:
+            try:
+                sp = _spot_now(broker, trade.index_key)
+                if sp is not None:
+                    trade.exit_spot = sp
+            except Exception:
+                pass
+        if trade.exit_spot is None:
+            trade.exit_spot = trade.entry_spot
+        trade.exit_at = now
+        trade.exit_status = "RECOVERED"
+        trade.exit_reason = trade.exit_reason or reason
+        self._finalize_pnl(trade)
+        trade.state = "CLOSED"
+        session = db.query(GsoSession).filter(GsoSession.id == trade.session_id).first()
+        if session is not None and session.state not in ("CLOSED",):
+            session.state = "CLOSED"
+            session.outcome = "TRADED_CLOSED"
+            _ev(session, "CLOSED_FORCED", reason=reason)
+        _ev(trade, "CLOSED", reason=reason, pnl=trade.net_pnl_inr, recovered=True)
+
+    def _reap_stale_trades(self, db, user_id: int, broker, today, now) -> list:
+        """Force-close any active trade whose trading_date is older than today —
+        orphaned rows that slipped past their own-day EOD and are invisible to
+        the per-day session loop. Idempotent: once closed they drop out of the
+        filter and are never touched again."""
+        from research.gap_score_orb.models import GsoTrade
+        stale = (db.query(GsoTrade)
+                   .filter(GsoTrade.user_id == user_id,
+                           GsoTrade.trading_date < today,
+                           GsoTrade.state.in_(("PENDING_ENTRY", "OPEN",
+                                               "SQUARE_OFF_PENDING")))
+                   .all())
+        closed = []
+        for t in stale:
+            try:
+                if t.state == "PENDING_ENTRY":
+                    t.state = "ENTRY_FAILED"
+                    _ev(t, "STALE_ENTRY_FAILED",
+                        why="entry never confirmed by day close")
+                    closed.append({"id": t.id, "state": "ENTRY_FAILED"})
+                    continue
+                self._force_close(db, broker, t, now, reason="STALE_EOD")
+                closed.append({"id": t.id, "state": "CLOSED"})
+            except Exception:
+                logger.exception("gso: reap failed for trade %s", t.id)
+        if closed:
+            db.commit()
+            logger.info("gso: reaped %d stale trades for user %s", len(closed), user_id)
+        return closed
 
     def summarize(self, db, user_id: int) -> dict:
         from research.gap_score_orb.models import GsoSession, GsoTrade

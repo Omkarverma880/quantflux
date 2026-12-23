@@ -289,7 +289,13 @@ class Engine:
 
             snap = Snapshot(broker)
             managed = self._manage(db, user_id, broker, cfg, now, active, snap)
-            if cfg["running"] and now.weekday() < 5:
+            # Record extra bias tapes (BANKNIFTY and anything else beyond the
+            # default NIFTY/SENSEX pair) INDEPENDENTLY of cfg["running"]. The
+            # tape is a read-only data pipeline — pausing auto-entries should
+            # not stop a separate strategy (Scalper, Gap+Score+ORB) from seeing
+            # its score. Still gated to weekdays because the underlying quote
+            # call would fail on a weekend regardless.
+            if now.weekday() < 5:
                 # the tape rolls the session back on a failed write — so nothing of ours may
                 # be pending when it runs
                 db.commit()

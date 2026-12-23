@@ -370,6 +370,13 @@ function IndexCard({ index, session, trade, onSquareoff, onResetSession }) {
               square-off now
             </button>
           )}
+          {trade.state === 'SQUARE_OFF_PENDING' && (
+            <button onClick={() => onSquareoff(trade.id)}
+                    className="btn-secondary !py-0.5 !px-2 text-[10px] mt-1 !bg-red-500/15 !text-red-200 !border-red-500/40"
+                    title="The first sell never confirmed. Click to retry at the broker, or force-close at the last known price if nothing is held.">
+              force-close · stuck exit
+            </button>
+          )}
         </div>
       )}
 
