@@ -717,13 +717,23 @@ def process_minute(db, user_id: int, source: str, index: str, bars: list[dict],
         return {"index": index, "action": "open_position",
                 "closed": [t.id for t in closed_now]}
 
-    sig = SIG.detect_entry(bars, idx, icfg)
-    # In exit_and_reverse mode, if we just closed a trade this minute the caller may
-    # want the opposite side — but we still require an INDEPENDENT confirmation off
-    # the tape, as the master prompt insists.
-    if sig and reversal_hint and icfg.get("reversal_mode") == "exit_and_reverse":
-        if sig.direction != reversal_hint:
-            sig = None
+    # First entry of the day uses the confirmed-candles threshold rule.
+    # Second entry uses the pullback rule: after day_max > 25 (or day_min < -25)
+    # was seen earlier today, a closed candle pulling back to +5 (or bouncing to
+    # -5) is the 2nd shot in the SAME direction as that prior extreme. The
+    # reversal hint is intentionally ignored here — the 2nd entry's direction
+    # follows the pullback setup, not the just-closed trade's side.
+    is_second = len(todays) >= 1
+    if is_second:
+        sig = SIG.detect_second_entry(bars, idx, icfg)
+    else:
+        sig = SIG.detect_entry(bars, idx, icfg)
+        # In exit_and_reverse mode, if we just closed a trade this minute the caller may
+        # want the opposite side — but we still require an INDEPENDENT confirmation off
+        # the tape, as the master prompt insists.
+        if sig and reversal_hint and icfg.get("reversal_mode") == "exit_and_reverse":
+            if sig.direction != reversal_hint:
+                sig = None
 
     if sig is None:
         return {"index": index, "action": "no_signal",

@@ -81,6 +81,54 @@ def detect_entry(bars: list[dict], up_to_idx: int, icfg: dict) -> Optional[Entry
     return None
 
 
+# 2nd-entry pullback thresholds (per master prompt):
+#   CE: day's max score_close must already be > SECOND_ENTRY_PRIOR_LONG (25),
+#       then fire when a closed candle's score_close pulls back to <= SECOND_ENTRY_TRIGGER_LONG (5).
+#   PE: day's min score_close must already be < SECOND_ENTRY_PRIOR_SHORT (-25),
+#       then fire when a closed candle's score_close bounces to >= SECOND_ENTRY_TRIGGER_SHORT (-5).
+# Direction follows the side that reached the prior extreme — "same direction".
+SECOND_ENTRY_PRIOR_LONG = 25.0
+SECOND_ENTRY_PRIOR_SHORT = -25.0
+SECOND_ENTRY_TRIGGER_LONG = 5.0
+SECOND_ENTRY_TRIGGER_SHORT = -5.0
+
+
+def detect_second_entry(bars: list[dict], up_to_idx: int,
+                        icfg: dict) -> Optional[EntrySignal]:
+    """Second-entry pullback rule — used instead of :func:`detect_entry` when the
+    engine is about to open the 2nd trade of the day for this index.
+
+    CE fires when the day has already printed a score_close > 25 at any earlier
+    closed candle and the current closed candle has pulled back to 5 or below.
+    PE fires symmetrically on the short side. No ``confirm_candles`` gate here —
+    this is a one-shot pullback trigger. The entry fills at the OPEN of minute+1
+    exactly like a first entry, which the engine arranges via ``entry_bar``.
+    """
+    if up_to_idx < 0 or up_to_idx >= len(bars):
+        return None
+    cur = bars[up_to_idx]
+    sc = cur.get("score_close")
+    if sc is None:
+        return None
+    sc = float(sc)
+    scores = [float(b["score_close"]) for b in bars[: up_to_idx + 1]
+              if b.get("score_close") is not None]
+    if not scores:
+        return None
+    day_max = max(scores)
+    day_min = min(scores)
+    sp = float(cur.get("spot") or 0.0)
+    if (icfg.get("allow_long")
+            and day_max > SECOND_ENTRY_PRIOR_LONG
+            and sc <= SECOND_ENTRY_TRIGGER_LONG):
+        return EntrySignal("CE", int(cur["minute"]), sc, sp, int(cur["minute"]))
+    if (icfg.get("allow_short")
+            and day_min < SECOND_ENTRY_PRIOR_SHORT
+            and sc >= SECOND_ENTRY_TRIGGER_SHORT):
+        return EntrySignal("PE", int(cur["minute"]), sc, sp, int(cur["minute"]))
+    return None
+
+
 def should_exit_on_score(direction: str, score_close: float, icfg: dict) -> bool:
     """Score-based exit test on a completed one-minute candle after entry."""
     if direction == "CE":
