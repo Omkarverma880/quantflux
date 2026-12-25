@@ -311,10 +311,30 @@ def latest(db, user_id: int) -> dict:
                         EquityScoreTick.trading_date.desc(),
                         EquityScoreTick.minute.desc()).all())
     by_sym: dict[str, dict] = {}
+    # Track the latest row + the first row that's ≥10 minutes older on the
+    # same trading date, so we can compute score velocity (Δ last 10 min).
+    latest_by_sym: dict[str, EquityScoreTick] = {}
+    prev10_by_sym: dict[str, EquityScoreTick] = {}
+    for r in rows:
+        if r.symbol not in latest_by_sym:
+            latest_by_sym[r.symbol] = r
+        elif r.symbol not in prev10_by_sym:
+            cur = latest_by_sym[r.symbol]
+            if (r.trading_date == cur.trading_date
+                    and r.score is not None
+                    and cur.minute is not None and r.minute is not None
+                    and (cur.minute - r.minute) >= 10):
+                prev10_by_sym[r.symbol] = r
     for r in rows:
         if r.symbol in by_sym:
             continue
-        by_sym[r.symbol] = _row_to_dict(r)
+        d = _row_to_dict(r)
+        p10 = prev10_by_sym.get(r.symbol)
+        if p10 is not None and r.score is not None and p10.score is not None:
+            d["score_delta_10m"] = round(float(r.score) - float(p10.score), 1)
+        else:
+            d["score_delta_10m"] = None
+        by_sym[r.symbol] = d
     out = []
     for w in wl:
         if w["symbol"] in by_sym:

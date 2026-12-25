@@ -596,6 +596,9 @@ export default function EquityScore() {
             <span className="text-[11px] text-gray-500">sorted bullish → bearish</span>
           </div>
 
+          <BreadthStrip rows={sortedRows} />
+
+
           {busy ? (
             <div className="card p-8 flex items-center justify-center text-gray-500">
               <Loader2 className="w-5 h-5 animate-spin mr-2" /> Loading…
@@ -669,6 +672,13 @@ function ScoreCard({ row, expanded, onToggle }) {
   const s = row.score;
   const label = row.label;
   const paused = row.enabled === false;
+  const delta = row.score_delta_10m;        // Δ last 10 min (velocity)
+  const divergent = (                        // price vs score disagree sharply
+    s != null && row.day_change_pct != null && (
+      (s >= 12  && row.day_change_pct < -0.5) ||
+      (s <= -12 && row.day_change_pct >  0.5)
+    )
+  );
   // Big colour gradient background per label — paused symbols get a muted look
   // regardless of score, so the "paused" state is instantly readable.
   const bgGrad = (() => {
@@ -698,6 +708,21 @@ function ScoreCard({ row, expanded, onToggle }) {
                 <span className="text-[9.5px] px-1.5 py-px rounded border bg-gray-500/15 border-gray-500/40 text-gray-300 flex items-center gap-1"
                       title="This symbol is paused — it's hidden from the main view but data is still being collected in the background.">
                   <EyeOff className="w-2.5 h-2.5" /> PAUSED
+                </span>
+              )}
+              {delta != null && Math.abs(delta) >= 1 && (
+                <span className={`text-[9.5px] font-mono px-1.5 py-px rounded border flex items-center gap-0.5 ${
+                  delta > 0
+                    ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                    : 'bg-red-500/10 border-red-500/30 text-red-300'}`}
+                      title={`Score moved ${delta > 0 ? '+' : ''}${delta} points in the last 10 minutes`}>
+                  {delta > 0 ? '↑' : '↓'}Δ{delta > 0 ? '+' : ''}{delta}
+                </span>
+              )}
+              {divergent && (
+                <span className="text-[9.5px] px-1.5 py-px rounded border bg-amber-500/15 border-amber-500/50 text-amber-200 flex items-center gap-0.5 font-semibold"
+                      title={`Divergence: score ${s > 0 ? 'bullish' : 'bearish'} but price ${row.day_change_pct > 0 ? 'up' : 'down'} ${pctFmt(row.day_change_pct)}. The X-Ray's signature setup — positioning disagreeing with price.`}>
+                  ⚡ DIV
                 </span>
               )}
             </div>
@@ -2195,6 +2220,62 @@ function AutoConfig({ cfg, prefs, rows, onSaveCfg, onTogglePref }) {
           </div>
         )}
       </div>
+    </div>
+  );
+}
+
+function BreadthStrip({ rows }) {
+  const scored = (rows || []).filter((r) => r.score != null);
+  if (scored.length === 0) return null;
+  let bull = 0, bear = 0, neutral = 0;
+  let strongest = null, weakest = null;
+  for (const r of scored) {
+    if (r.score >=  12) bull++;
+    else if (r.score <= -12) bear++;
+    else neutral++;
+    if (!strongest || r.score > strongest.score) strongest = r;
+    if (!weakest   || r.score < weakest.score)   weakest   = r;
+  }
+  const breadth = Math.round(((bull - bear) / scored.length) * 100);
+  const tone = breadth >= 40 ? 'text-emerald-300'
+             : breadth >= 15 ? 'text-emerald-400'
+             : breadth > -15 ? 'text-gray-300'
+             : breadth > -40 ? 'text-red-400' : 'text-red-300';
+  // Breadth trend: average Δ-10m across scored rows
+  const deltas = scored.map((r) => r.score_delta_10m).filter((d) => d != null);
+  const avgDelta = deltas.length ? deltas.reduce((a, b) => a + b, 0) / deltas.length : null;
+  const trend = avgDelta == null ? null : avgDelta > 1 ? 'up' : avgDelta < -1 ? 'down' : 'flat';
+  return (
+    <div className="card p-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px]">
+      <span className="font-mono text-emerald-400"><b>{bull}</b>/{scored.length} ↑ bullish</span>
+      <span className="font-mono text-gray-400">· <b>{neutral}</b> → neutral</span>
+      <span className="font-mono text-red-400">· <b>{bear}</b> ↓ bearish</span>
+      <span className="text-gray-600">·</span>
+      <span className={`font-mono ${tone}`}>breadth <b>{breadth > 0 ? '+' : ''}{breadth}%</b></span>
+      {trend && (
+        <span className={`text-[10.5px] font-mono px-1.5 py-px rounded border flex items-center gap-0.5 ${
+          trend === 'up' ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+            : trend === 'down' ? 'bg-red-500/10 border-red-500/30 text-red-300'
+            : 'bg-surface-2 border-surface-3 text-gray-400'}`}
+              title={`Average score Δ across all scored symbols: ${avgDelta.toFixed(1)}`}>
+          {trend === 'up' ? '↗ rising' : trend === 'down' ? '↘ falling' : '→ flat'}
+        </span>
+      )}
+      <span className="text-gray-600 ml-auto">·</span>
+      {strongest && (
+        <span className="text-[11px]">
+          Strongest <span className="font-mono text-emerald-400 font-semibold">
+            {strongest.symbol} {strongest.score > 0 ? '+' : ''}{strongest.score}
+          </span>
+        </span>
+      )}
+      {weakest && weakest.symbol !== strongest?.symbol && (
+        <span className="text-[11px]">
+          · Weakest <span className="font-mono text-red-400 font-semibold">
+            {weakest.symbol} {weakest.score > 0 ? '+' : ''}{weakest.score}
+          </span>
+        </span>
+      )}
     </div>
   );
 }
