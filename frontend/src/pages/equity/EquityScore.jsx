@@ -78,6 +78,7 @@ export default function EquityScore() {
   const fastPollRef = useRef(null);         // short-lived aggressive poll after Add
   const [tapeOpen, setTapeOpen] = useState(false);
   const [pinPrompt, setPinPrompt] = useState(null);     // {mode:'lock'|'unlock', onSubmit}
+  const [tapeMiniStats, setTapeMiniStats] = useState(null);
 
   const flash = (m) => { setMsg(m); setTimeout(() => setMsg(''), 2200); };
   const fail = (m) => { setErr(m); setTimeout(() => setErr(''), 4500); };
@@ -93,6 +94,13 @@ export default function EquityScore() {
     } catch (e) {
       // network blips are quiet
     }
+  }, []);
+
+  const loadTapeStats = useCallback(async () => {
+    try {
+      const r = await api.eqxTapeStats();
+      if (r.status === 'ok') setTapeMiniStats(r);
+    } catch { /* quiet */ }
   }, []);
 
   const loadAll = useCallback(async () => {
@@ -115,14 +123,14 @@ export default function EquityScore() {
     }
   }, []);
 
-  useEffect(() => { loadAll(); }, [loadAll]);
+  useEffect(() => { loadAll(); loadTapeStats(); }, [loadAll, loadTapeStats]);
 
   // Live-poll every 30s so the board breathes between forced refreshes
   useEffect(() => {
     if (pollRef.current) clearInterval(pollRef.current);
-    pollRef.current = setInterval(loadLatest, 30000);
+    pollRef.current = setInterval(() => { loadLatest(); loadTapeStats(); }, 30000);
     return () => { if (pollRef.current) clearInterval(pollRef.current); };
-  }, [loadLatest]);
+  }, [loadLatest, loadTapeStats]);
 
   const tickNow = async () => {
     setRefreshing(true);
@@ -545,6 +553,82 @@ export default function EquityScore() {
               </select>
             </div>
           </div>
+
+          {/* ── Score legend (visual thresholds) ─────────── */}
+          <div className="mt-4 pt-3 border-t border-surface-3/60">
+            <div className="text-[10px] text-gray-500 uppercase tracking-wider mb-2">
+              Score scale
+            </div>
+            <div className="flex rounded-md overflow-hidden text-[8.5px] font-bold text-white mb-1.5">
+              <div style={{ width: '18%' }} className="py-1 text-center bg-red-900/80"    title="≤ −35">S−</div>
+              <div style={{ width: '22%' }} className="py-1 text-center bg-amber-900/70"  title="−35…−12">Bear</div>
+              <div style={{ width: '20%' }} className="py-1 text-center bg-gray-700"      title="±12">·</div>
+              <div style={{ width: '22%' }} className="py-1 text-center bg-emerald-800/70" title="+12…+35">Bull</div>
+              <div style={{ width: '18%' }} className="py-1 text-center bg-emerald-900/90" title="≥ +35">S+</div>
+            </div>
+            <div className="flex justify-between text-[9px] text-gray-500 font-mono">
+              <span>-100</span><span>-35</span><span>-12</span>
+              <span>+12</span><span>+35</span><span>+100</span>
+            </div>
+          </div>
+
+          {/* ── Live tape stats — compact ─────────────── */}
+          <div className="mt-3 pt-3 border-t border-surface-3/60">
+            <div className="flex items-center justify-between mb-2">
+              <span className="text-[10px] text-gray-500 uppercase tracking-wider">Bias tape</span>
+              <button onClick={() => setTapeOpen(true)}
+                      className="text-[10.5px] text-brand-400 hover:text-brand-300 flex items-center gap-1">
+                <Database className="w-3 h-3" /> Open
+              </button>
+            </div>
+            {tapeMiniStats ? (
+              <div className="grid grid-cols-2 gap-1.5 text-[10.5px]">
+                <div className="bg-surface-2/60 border border-surface-3 rounded px-2 py-1.5">
+                  <div className="text-gray-500 text-[9px] uppercase tracking-wider">Ticks</div>
+                  <div className="text-gray-100 font-mono font-semibold">{(tapeMiniStats.ticks || 0).toLocaleString()}</div>
+                </div>
+                <div className="bg-surface-2/60 border border-surface-3 rounded px-2 py-1.5">
+                  <div className="text-gray-500 text-[9px] uppercase tracking-wider">Symbols</div>
+                  <div className="text-gray-100 font-mono font-semibold">{tapeMiniStats.symbols || 0}</div>
+                </div>
+                <div className="col-span-2 bg-surface-2/60 border border-surface-3 rounded px-2 py-1.5">
+                  <div className="text-gray-500 text-[9px] uppercase tracking-wider">Range</div>
+                  <div className="text-gray-100 font-mono text-[10.5px] truncate">
+                    {tapeMiniStats.earliest && tapeMiniStats.latest
+                      ? `${tapeMiniStats.earliest} → ${tapeMiniStats.latest}`
+                      : '—'}
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="text-[10.5px] text-gray-600 italic">loading…</div>
+            )}
+          </div>
+
+          {/* ── Tips ───────────────────────────────── */}
+          <div className="mt-3 pt-3 border-t border-surface-3/60">
+            <div className="text-[10px] text-gray-500 uppercase tracking-wider mb-2">
+              Quick tips
+            </div>
+            <ul className="space-y-1.5 text-[10.5px] text-gray-400 leading-snug">
+              <li className="flex gap-1.5">
+                <span className="text-brand-400 shrink-0">·</span>
+                <span>Click <span className="text-brand-300">Why?</span> on any score card for the component breakdown.</span>
+              </li>
+              <li className="flex gap-1.5">
+                <span className="text-brand-400 shrink-0">·</span>
+                <span>Lock the list with the padlock so edits need your PIN.</span>
+              </li>
+              <li className="flex gap-1.5">
+                <span className="text-brand-400 shrink-0">·</span>
+                <span>Open <span className="text-brand-300">Manual</span> (top-right) for the full guide.</span>
+              </li>
+              <li className="flex gap-1.5">
+                <span className="text-brand-400 shrink-0">·</span>
+                <span>Tape stores history indefinitely — clear only from the Tape drawer.</span>
+              </li>
+            </ul>
+          </div>
         </div>
 
         {/* RIGHT — score cards */}
@@ -875,6 +959,8 @@ function TapeDrawer({ open, onClose, rows }) {
   const [clearing, setClearing] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
   const [view, setView] = useState('chart');  // 'chart' | 'table'
+  const [pickOpen, setPickOpen] = useState(false);
+  const [pickedSyms, setPickedSyms] = useState(() => new Set());
 
   const refreshStats = useCallback(async () => {
     try {
@@ -935,7 +1021,6 @@ function TapeDrawer({ open, onClose, rows }) {
     const url = api.eqxTapeExportUrl({
       symbol: selectedSym, date_from: dateFrom, date_to: dateTo,
     });
-    // Open in a new tab — the server sends Content-Disposition: attachment.
     window.open(url, '_blank');
   };
 
@@ -945,6 +1030,26 @@ function TapeDrawer({ open, onClose, rows }) {
     });
     window.open(url, '_blank');
   };
+
+  const downloadPickedCsv = () => {
+    const list = Array.from(pickedSyms);
+    if (list.length === 0) return;
+    const url = api.eqxTapeExportUrl({
+      symbols: list.join(','),
+      date_from: dateFrom, date_to: dateTo,
+    });
+    window.open(url, '_blank');
+    setPickOpen(false);
+  };
+
+  const togglePick = (sym) => setPickedSyms((p) => {
+    const next = new Set(p);
+    if (next.has(sym)) next.delete(sym); else next.add(sym);
+    return next;
+  });
+
+  const pickAll = () => setPickedSyms(new Set(rows.map((r) => r.symbol)));
+  const pickNone = () => setPickedSyms(new Set());
 
   const doClear = async (opts = {}) => {
     setClearing(true);
@@ -1050,10 +1155,66 @@ function TapeDrawer({ open, onClose, rows }) {
             </button>
             <div className="h-4 w-px bg-surface-3 mx-1" />
             <button onClick={downloadCsv} disabled={!selectedSym || bars.length === 0}
+                    title="Download CSV for the currently viewed symbol"
                     className="text-[10.5px] px-2 py-0.5 rounded border bg-brand-500/10 hover:bg-brand-500/20 border-brand-500/40 text-brand-200 flex items-center gap-1 disabled:opacity-40 disabled:cursor-not-allowed">
               <Download className="w-3 h-3" /> CSV · {selectedSym || '—'}
             </button>
+            <div className="relative">
+              <button onClick={() => setPickOpen((v) => !v)}
+                      title="Pick specific symbols to download together"
+                      className={`text-[10.5px] px-2 py-0.5 rounded border flex items-center gap-1 ${
+                        pickedSyms.size > 0
+                          ? 'bg-brand-500/15 border-brand-500/40 text-brand-200'
+                          : 'bg-surface-2 hover:bg-surface-3 border-surface-3 text-gray-300'}`}>
+                <Download className="w-3 h-3" />
+                CSV · pick{pickedSyms.size ? ` (${pickedSyms.size})` : '…'}
+                <ChevronDown className="w-3 h-3" />
+              </button>
+              {pickOpen && (
+                <div className="absolute right-0 top-full mt-1 z-20 w-64 bg-surface-1 border border-surface-3 rounded-md shadow-xl p-2">
+                  <div className="flex items-center justify-between px-1 pb-1.5 mb-1 border-b border-surface-3">
+                    <span className="text-[10px] text-gray-500 uppercase tracking-wider">Pick symbols</span>
+                    <div className="flex items-center gap-2 text-[10.5px]">
+                      <button onClick={pickAll} className="text-brand-300 hover:text-brand-200">All</button>
+                      <button onClick={pickNone} className="text-gray-500 hover:text-gray-300">Clear</button>
+                    </div>
+                  </div>
+                  <div className="max-h-56 overflow-y-auto space-y-0.5 pr-1">
+                    {rows.length === 0 ? (
+                      <p className="text-[11px] text-gray-500 italic px-1 py-2">(watchlist is empty)</p>
+                    ) : rows.map((r) => (
+                      <label key={r.symbol}
+                             className="flex items-center gap-2 text-[11.5px] px-2 py-1 rounded hover:bg-surface-2 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={pickedSyms.has(r.symbol)}
+                          onChange={() => togglePick(r.symbol)}
+                          className="accent-brand-500"
+                        />
+                        <span className="font-mono font-semibold text-gray-100">{r.symbol}</span>
+                        {r.display_name && <span className="text-gray-500 truncate flex-1">· {r.display_name}</span>}
+                      </label>
+                    ))}
+                  </div>
+                  <div className="flex items-center justify-between pt-2 mt-2 border-t border-surface-3">
+                    <span className="text-[10.5px] text-gray-500">
+                      {pickedSyms.size || 0} selected
+                    </span>
+                    <div className="flex gap-1">
+                      <button onClick={() => setPickOpen(false)}
+                              className="btn-secondary !py-1 !px-2 text-[10.5px]">Cancel</button>
+                      <button onClick={downloadPickedCsv}
+                              disabled={pickedSyms.size === 0}
+                              className="btn-primary !py-1 !px-2 text-[10.5px] flex items-center gap-1 disabled:opacity-40 disabled:cursor-not-allowed">
+                        <Download className="w-3 h-3" /> Download
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
             <button onClick={downloadAllCsv}
+                    title="Download everything in the current date range for every symbol"
                     className="text-[10.5px] px-2 py-0.5 rounded border bg-surface-2 hover:bg-surface-3 border-surface-3 text-gray-300 flex items-center gap-1">
               <Download className="w-3 h-3" /> CSV · all
             </button>

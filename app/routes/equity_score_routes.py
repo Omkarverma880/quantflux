@@ -251,15 +251,22 @@ async def tape_series(symbol: str,
 
 @router.get("/tape/export.csv")
 async def tape_export(symbol: Optional[str] = None,
+                      symbols: Optional[str] = None,     # comma-separated
                       date_from: Optional[str] = None,
                       date_to: Optional[str] = None,
                       user_id: int = Depends(login_required),
                       db: Session = Depends(get_db)):
+    sym_list = [s.strip() for s in (symbols or "").split(",") if s.strip()] or None
     csv_text = SV.tape_export_csv(
-        db, user_id, symbol=symbol,
+        db, user_id, symbol=symbol, symbols=sym_list,
         date_from=_parse_day(date_from, "date_from"),
         date_to=_parse_day(date_to, "date_to"))
-    fname_sym = (symbol or "all").upper()
+    if sym_list and len(sym_list) <= 3:
+        fname_sym = "_".join(s.upper() for s in sym_list)
+    elif sym_list:
+        fname_sym = f"{len(sym_list)}syms"
+    else:
+        fname_sym = (symbol or "all").upper()
     fname_from = date_from or "start"
     fname_to = date_to or "today"
     fname = f"equity_xray_{fname_sym}_{fname_from}_to_{fname_to}.csv"

@@ -150,6 +150,36 @@ def is_market_open(now: Optional[datetime] = None) -> bool:
     return SESSION_OPEN_MIN <= m <= SESSION_CLOSE_MIN
 
 
+def _is_trading_day(d) -> bool:
+    """True if the Indian market trades on date ``d``. Uses the
+    institutional_flow holiday calendar when available, falls back to a bare
+    weekday check otherwise."""
+    try:
+        from research.institutional_flow import session as SESS
+        return bool(SESS.is_trading_day(d))
+    except Exception:
+        return d.weekday() < 5
+
+
+def _tape_write_slot(now: datetime) -> tuple[bool, int]:
+    """Decide whether to persist a tape row this tick, and at what minute.
+
+    * Market open (Mon–Fri 09:15–15:30 IST): stamp with the current wall minute.
+      One row per minute per symbol — the actual intraday tape.
+    * Trading day, after close: stamp 15:30 (SESSION_CLOSE_MIN). Subsequent
+      evening ticks that bring in delivery data simply UPDATE that single EOD
+      row (we rely on the (user, symbol, date, minute) unique constraint).
+    * Non-trading day (weekend / holiday): return (False, 0) — the engine
+      still computes a fresh snapshot (so the dashboard shows a live number)
+      but no new row is written to the tape, which stays clean.
+    """
+    if is_market_open(now):
+        return True, now.hour * 60 + now.minute
+    if _is_trading_day(now.date()):
+        return True, SESSION_CLOSE_MIN
+    return False, 0
+
+
 # ── config ───────────────────────────────────────────────────────────
 def config_get(db, user_id: int) -> dict:
     row = (db.query(StrategyConfig)
@@ -378,14 +408,26 @@ def tape_series(db, user_id: int, symbol: str,
 
 
 def tape_export_csv(db, user_id: int, symbol: Optional[str] = None,
+                    symbols: Optional[list[str]] = None,
                     date_from: Optional[date] = None,
                     date_to: Optional[date] = None) -> str:
-    """Return the tape as a CSV string. ``symbol=None`` exports every symbol."""
+    """Return the tape as a CSV string.
+
+    Filtering rules (most specific wins):
+      * ``symbols`` (a list) — only those symbols.
+      * ``symbol`` (a single) — just that one.
+      * neither — every symbol.
+    """
     import csv
     import io
     q = db.query(EquityScoreTick).filter(EquityScoreTick.user_id == user_id)
-    if symbol:
-        q = q.filter(EquityScoreTick.symbol == symbol.upper())
+    syms = None
+    if symbols:
+        syms = [s.strip().upper() for s in symbols if s and s.strip()]
+    elif symbol:
+        syms = [symbol.strip().upper()]
+    if syms:
+        q = q.filter(EquityScoreTick.symbol.in_(syms))
     if date_from:
         q = q.filter(EquityScoreTick.trading_date >= date_from)
     if date_to:
@@ -575,7 +617,7 @@ def tick(db, user_id: int, broker) -> dict:
     if not wl:
         return {"ok": True, "status": "empty_watchlist"}
 
-    minute_now = now.hour * 60 + now.minute
+    should_write, stamp_minute = _tape_write_slot(now)
     day = now.date()
 
     # one quote call for everyone + NIFTY
@@ -611,24 +653,31 @@ def tick(db, user_id: int, broker) -> dict:
             "score": res["score"], "label": res["label"],
             "last_price": snap.get("last_price"),
             "day_change_pct": snap.get("day_change_pct"),
-            "minute": minute_now, "components": res["components"],
+            "minute": stamp_minute if should_write else (now.hour * 60 + now.minute),
+            "components": res["components"],
         }
         results.append(row_dict)
-        # Persist the tick EVEN WHEN the score is None. The components list carries
-        # per-component "skipped: True + reason" so the UI can show the user exactly
-        # which signal is missing (no history yet, delivery pending, etc.) instead of
-        # a blank "Unavailable". Without this, a fresh symbol looks dead on a holiday.
-        try:
-            _upsert_tick(db, user_id, w, day, minute_now, snap, res)
-            saved += 1
-        except Exception as exc:
-            db.rollback()
-            logger.debug("tick persist failed for %s: %s", w["symbol"], exc)
+        # Only persist when we're inside a legitimate tape slot:
+        #   * market hours — stamp with the current minute (one row per minute)
+        #   * after close on a trading day — stamp 15:30 (EOD slot, upsert)
+        #   * weekend / holiday — skip the write entirely; the live view still
+        #     shows fresh numbers via latest()'s fallback to prior sessions.
+        # This keeps the tape to real session minutes (9:15–15:30) only and
+        # prevents evening/night rows like 22:47 from accumulating.
+        if should_write:
+            try:
+                _upsert_tick(db, user_id, w, day, stamp_minute, snap, res)
+                saved += 1
+            except Exception as exc:
+                db.rollback()
+                logger.debug("tick persist failed for %s: %s", w["symbol"], exc)
 
     with _tick_lock:
-        _last_user_minute[user_id] = minute_now
+        _last_user_minute[user_id] = stamp_minute if should_write else (now.hour * 60 + now.minute)
 
-    return {"ok": True, "status": "ticked", "minute": minute_now,
+    return {"ok": True, "status": "ticked",
+            "minute": stamp_minute if should_write else (now.hour * 60 + now.minute),
+            "tape_write": should_write,
             "saved": saved, "count": len(results), "results": results}
 
 
