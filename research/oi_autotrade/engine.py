@@ -487,6 +487,17 @@ class Engine:
             row.entry_order_id = str(oid)
             _ev(row, "ENTRY_SENT", order_id=str(oid), tag=row.entry_tag)
             db.commit()
+            try:
+                from core import notify as _NOTIFY
+                _NOTIFY.notify_strategy_order(
+                    "oi_autotrade",
+                    (f"🚀 <b>Auto Trade · {row.index_key} {row.side}</b>\n"
+                     f"BUY {row.tradingsymbol} · qty {qty}\n"
+                     f"Order {oid} · tag {row.entry_tag}\n"
+                     f"Position #{row.id}"),
+                )
+            except Exception:
+                pass
             return f"live: buy sent, order {oid}"
         except Exception as exc:
             row.state = "FAILED"
@@ -849,6 +860,20 @@ class Engine:
             pos.exit_reason = reason
             pos.exit_placed_at = IX.now_ist()
             _ev(pos, "EXIT_SENT", order_id=str(oid), qty=sell_qty, reason=reason)
+            try:
+                from core import notify as _NOTIFY
+                _entry_px = (f"₹{float(pos.entry_price):.2f}"
+                             if pos.entry_price is not None else "—")
+                _ltp_txt = (f"₹{float(pos.ltp):.2f}" if pos.ltp is not None else "—")
+                _NOTIFY.notify_strategy_order(
+                    "oi_autotrade",
+                    (f"🏁 <b>Auto Trade · {pos.index_key} {pos.side} exit</b>\n"
+                     f"SELL {pos.tradingsymbol} · qty {sell_qty}\n"
+                     f"Entry {_entry_px} · LTP {_ltp_txt}\n"
+                     f"Reason {reason} · order {oid} · Position #{pos.id}"),
+                )
+            except Exception:
+                pass
             return f"sell sent, order {oid}"
         except Exception as exc:
             _attention(pos, f"the {reason.lower()} sell was refused: {str(exc)[:200]}. The "

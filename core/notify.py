@@ -151,3 +151,111 @@ def test(bot_token: str, chat_id: str) -> dict:
 def enabled(bot: str = "a") -> bool:
     c = load_config(bot)
     return bool(c["enabled"] and c["bot_token"] and c["chat_id"])
+
+
+# ── Per-strategy Telegram preferences ────────────────────────────────────
+#
+# One central AppSetting row (key: ``strategy_telegram_prefs``) holds a dict
+# keyed by strategy slug: {"scalper": {enabled, bot}, ...}. A missing or
+# never-saved strategy falls back to the default — enabled=True, bot="b" —
+# as the user asked. Writes merge, so saving one strategy never touches the
+# others; this is the "cannot disappear" contract.
+
+_STRATEGY_PREFS_KEY = "strategy_telegram_prefs"
+STRATEGY_KEYS = ("scalper", "oi_autotrade", "gap_score_orb")
+_STRATEGY_DEFAULT = {"enabled": True, "bot": "b"}
+_prefs_cache: dict = {"value": None, "ts": 0.0}
+
+
+def _norm_pref(d: dict | None) -> dict:
+    d = d or {}
+    bot = str(d.get("bot") or "b").lower()
+    if bot not in ("a", "b"):
+        bot = "b"
+    return {"enabled": bool(d.get("enabled", True)), "bot": bot}
+
+
+def _load_strategy_prefs() -> dict:
+    now = _time.monotonic()
+    if _prefs_cache["value"] is not None and now - _prefs_cache["ts"] < _CACHE_TTL:
+        return dict(_prefs_cache["value"])
+    from core.database import get_db_session
+    from core.models import AppSetting
+    out: dict = {}
+    db = get_db_session()
+    try:
+        row = db.query(AppSetting).filter(AppSetting.key == _STRATEGY_PREFS_KEY).first()
+        raw = (row.value or {}) if row else {}
+        if isinstance(raw, dict):
+            for k, v in raw.items():
+                if isinstance(v, dict):
+                    out[str(k)] = _norm_pref(v)
+    except Exception as exc:
+        logger.debug("strategy telegram prefs read failed: %s", exc)
+    finally:
+        db.close()
+    _prefs_cache["value"] = out
+    _prefs_cache["ts"] = now
+    return dict(out)
+
+
+def get_strategy_prefs() -> dict:
+    """Full map with defaults filled in for every known strategy."""
+    stored = _load_strategy_prefs()
+    return {k: _norm_pref(stored.get(k) or _STRATEGY_DEFAULT) for k in STRATEGY_KEYS}
+
+
+def get_strategy_pref(key: str) -> dict:
+    stored = _load_strategy_prefs()
+    return _norm_pref(stored.get(key) or _STRATEGY_DEFAULT)
+
+
+def save_strategy_prefs(partial: dict) -> dict:
+    """Merge-save — only the strategies supplied are touched. Others are kept."""
+    if not isinstance(partial, dict):
+        return get_strategy_prefs()
+    from core.database import get_db_session
+    from core.models import AppSetting
+    db = get_db_session()
+    try:
+        row = db.query(AppSetting).filter(AppSetting.key == _STRATEGY_PREFS_KEY).first()
+        current = {}
+        if row and isinstance(row.value, dict):
+            for k, v in row.value.items():
+                if isinstance(v, dict):
+                    current[str(k)] = _norm_pref(v)
+        for k, v in partial.items():
+            if k in STRATEGY_KEYS and isinstance(v, dict):
+                current[k] = _norm_pref({**current.get(k, _STRATEGY_DEFAULT), **v})
+        if row:
+            row.value = current
+        else:
+            db.add(AppSetting(key=_STRATEGY_PREFS_KEY, value=current))
+        db.commit()
+    except Exception as exc:
+        db.rollback()
+        logger.error("strategy telegram prefs save failed: %s", exc)
+    finally:
+        db.close()
+    _prefs_cache["value"] = None
+    _prefs_cache["ts"] = 0.0
+    return get_strategy_prefs()
+
+
+def notify_strategy_order(strategy_key: str, text: str) -> None:
+    """Fire-and-forget Telegram alert for an order the named strategy just placed.
+
+    Never raises — a telegram failure must not break an order path. Reads the
+    per-strategy preference (default: enabled, Bot B). A disabled strategy or
+    an unconfigured bot results in a silent no-op.
+    """
+    try:
+        pref = get_strategy_pref(strategy_key)
+        if not pref.get("enabled"):
+            return
+        bot = pref.get("bot") or "b"
+        if not enabled(bot):
+            return
+        send(text, bot=bot)
+    except Exception as exc:
+        logger.debug("notify_strategy_order(%s) failed: %s", strategy_key, exc)

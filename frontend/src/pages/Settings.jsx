@@ -585,6 +585,7 @@ export default function Settings() {
 
       <TelegramCard bot="a" title="Telegram — Bot A (universal)" subtitle="Research, OPEI, live strategies" />
       <TelegramCard bot="b" title="Telegram — Bot B" subtitle="Opt-in per strategy (e.g. 4th Candle)" />
+      <StrategyTelegramCard />
 
       {/* Sticky Save bar (mobile-friendly) */}
       {hasDirty && (
@@ -645,6 +646,114 @@ function TelegramCard({ bot = 'a', title = 'Telegram Notifications', subtitle = 
         <button onClick={save} disabled={busy} className="btn-primary text-sm flex items-center gap-1.5">{busy === 'save' ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />} Save</button>
       </div>
       <p className="text-[11px] text-gray-600">Create a bot via @BotFather → copy the token. Get your Chat ID via @userinfobot (or the group's id).</p>
+    </div>
+  );
+}
+
+function StrategyTelegramCard() {
+  const LABELS = {
+    oi_autotrade: 'Auto Trade (OI Lab)',
+    scalper: 'Scalper (OI Lab)',
+    gap_score_orb: 'Gap + Score + ORB',
+  };
+  const ORDER = ['oi_autotrade', 'scalper', 'gap_score_orb'];
+  const DEFAULT_ROW = { enabled: true, bot: 'b' };
+  const [prefs, setPrefs] = useState({});
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState('');
+  const [err, setErr] = useState('');
+
+  useEffect(() => {
+    api.getStrategyTelegram().then((r) => {
+      if (r.status === 'ok') {
+        const out = {};
+        ORDER.forEach((k) => { out[k] = { ...DEFAULT_ROW, ...(r.prefs?.[k] || {}) }; });
+        setPrefs(out);
+      }
+    }).catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const flash = (m) => { setMsg(m); setTimeout(() => setMsg(''), 2500); };
+  const fail = (m) => { setErr(m); setTimeout(() => setErr(''), 5000); };
+
+  const update = (k, patch) => setPrefs((p) => ({ ...p, [k]: { ...(p[k] || DEFAULT_ROW), ...patch } }));
+
+  const save = async () => {
+    setBusy(true);
+    try {
+      const r = await api.saveStrategyTelegram(prefs);
+      if (r.status === 'ok') {
+        const out = {};
+        ORDER.forEach((k) => { out[k] = { ...DEFAULT_ROW, ...(r.prefs?.[k] || {}) }; });
+        setPrefs(out);
+        flash('Saved');
+      } else {
+        fail('Save failed');
+      }
+    } catch (e) {
+      fail(e.message || 'Save failed');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="card space-y-4">
+      <div className="flex items-center gap-2 pb-2 border-b border-surface-3/60">
+        <Send className="w-5 h-5 text-brand-400" />
+        <h3 className="font-semibold text-white">Strategy order alerts</h3>
+        <span className="ml-auto text-[11px] text-gray-500">Which bot each strategy uses for order notifications</span>
+      </div>
+      <p className="text-xs text-gray-500">
+        A Telegram message is sent when any of these strategies places a real order (paper trades
+        are silent). Choose which bot each one uses. Default: Bot B. Saved choices persist in the
+        app database — reloading this page will show your last save.
+      </p>
+      {err && <div className="text-red-400 text-sm">{err}</div>}
+      {msg && <div className="text-emerald-400 text-sm">{msg}</div>}
+      <div className="space-y-2">
+        {ORDER.map((k) => {
+          const row = prefs[k] || DEFAULT_ROW;
+          return (
+            <div key={k} className="flex items-center justify-between gap-3 px-3 py-2 rounded-md bg-surface-2/60 border border-surface-3">
+              <div className="flex items-center gap-3">
+                <label className="flex items-center gap-2 text-sm text-gray-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={!!row.enabled}
+                    onChange={(e) => update(k, { enabled: e.target.checked })}
+                    className="accent-brand-500"
+                  />
+                  <span>{LABELS[k]}</span>
+                </label>
+              </div>
+              <div className="flex items-center gap-2">
+                <span className="text-[11px] text-gray-500">Send via</span>
+                <select
+                  value={row.bot || 'b'}
+                  onChange={(e) => update(k, { bot: e.target.value })}
+                  disabled={!row.enabled}
+                  className="input-field !py-1 !px-2 text-sm"
+                >
+                  <option value="a">Bot A</option>
+                  <option value="b">Bot B</option>
+                </select>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+      <div className="flex items-center gap-2">
+        <button onClick={save} disabled={busy} className="btn-primary text-sm flex items-center gap-1.5">
+          {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />} Save
+        </button>
+      </div>
+      <p className="text-[11px] text-gray-600">
+        The selected bot must be configured and enabled in the matching card above — otherwise the
+        order alert is a silent no-op. Order placement itself is never blocked by a Telegram
+        failure.
+      </p>
     </div>
   );
 }

@@ -302,6 +302,21 @@ def _close_trade(db, t: ScalperTrade, exit_bar: dict, reason: str, icfg: dict,
             logger.info("scalper live SELL sent: #%s %s qty=%s oid=%s reason=%s premium=%s",
                         t.id, snap["broker_symbol"], snap.get("broker_qty"),
                         sell["order_id"], reason, t.option_exit_premium)
+            try:
+                from core import notify as _NOTIFY
+                _exit_px = (f"₹{float(t.option_exit_premium):.2f}"
+                            if t.option_exit_premium is not None else "—")
+                _pnl_txt = (f"₹{float(t.option_pnl_inr):.0f}"
+                            if t.option_pnl_inr is not None else "—")
+                _NOTIFY.notify_strategy_order(
+                    "scalper",
+                    (f"🏁 <b>Scalper · {t.index_key} {t.direction} exit</b>\n"
+                     f"SELL {snap['broker_symbol']} · qty {snap.get('broker_qty')}\n"
+                     f"Exit {_exit_px} · P&L {_pnl_txt}\n"
+                     f"Reason {reason} · order {sell['order_id']} · Trade #{t.id}"),
+                )
+            except Exception:
+                pass
         else:
             events.append({"at": datetime.utcnow().isoformat(), "what": "live_sell_failed",
                            "why": sell.get("why") or "unknown", "reason": reason})
@@ -601,6 +616,19 @@ def _try_open(db, user_id: int, source: str, index: str, day: date,
             logger.info("scalper live BUY sent: #%s %s %s qty=%s oid=%s premium=%s",
                         t.id, index, res["symbol"], res["qty"], res["order_id"],
                         t.option_entry_premium)
+            try:
+                from core import notify as _NOTIFY
+                _premium_txt = (f"₹{float(t.option_entry_premium):.2f}"
+                                if t.option_entry_premium is not None else "—")
+                _NOTIFY.notify_strategy_order(
+                    "scalper",
+                    (f"🚀 <b>Scalper · {index} {sig.direction}</b>\n"
+                     f"BUY {res['symbol']} · qty {res['qty']}\n"
+                     f"Entry {_premium_txt} · order {res['order_id']}\n"
+                     f"Trade #{t.id}"),
+                )
+            except Exception:
+                pass
         else:
             # Live order failed — leave the row open as paper. This preserves the
             # research trail; the user sees a clear reason in the events audit.

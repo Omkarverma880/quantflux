@@ -142,3 +142,35 @@ async def test_telegram(payload: TelegramConfig | None = None, bot: str = "a",
     p = payload.model_dump(exclude_none=True) if payload else {}
     saved = notify.load_config(_bot(bot))
     return notify.test(p.get("bot_token") or saved["bot_token"], p.get("chat_id") or saved["chat_id"])
+
+
+# ── Per-strategy Telegram preference (Scalper / Auto Trade / ORB) ──────
+
+class StrategyPrefEntry(BaseModel):
+    enabled: bool | None = None
+    bot: str | None = None   # "a" | "b"
+
+
+class StrategyPrefsPayload(BaseModel):
+    scalper: StrategyPrefEntry | None = None
+    oi_autotrade: StrategyPrefEntry | None = None
+    gap_score_orb: StrategyPrefEntry | None = None
+
+
+@router.get("/strategy-telegram")
+async def get_strategy_telegram(user_id: int = Depends(login_required)):
+    from core import notify
+    return {"status": "ok", "prefs": notify.get_strategy_prefs(),
+            "strategies": list(notify.STRATEGY_KEYS),
+            "default": {"enabled": True, "bot": "b"}}
+
+
+@router.post("/strategy-telegram")
+async def save_strategy_telegram(payload: StrategyPrefsPayload,
+                                 user_id: int = Depends(login_required)):
+    from core import notify
+    partial = {k: v.model_dump(exclude_none=True)
+               for k, v in payload.model_dump(exclude_none=False).items()
+               if v is not None}
+    prefs = notify.save_strategy_prefs(partial)
+    return {"status": "ok", "prefs": prefs}

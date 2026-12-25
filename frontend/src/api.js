@@ -866,6 +866,8 @@ export const api = {
   getTelegramSettings: (bot) => request(`/settings/telegram${bot ? `?bot=${bot}` : ''}`),
   saveTelegramSettings: (cfg, bot) => request(`/settings/telegram${bot ? `?bot=${bot}` : ''}`, { method: 'POST', body: JSON.stringify(cfg || {}) }),
   testTelegramSettings: (cfg, bot) => request(`/settings/telegram/test${bot ? `?bot=${bot}` : ''}`, { method: 'POST', body: JSON.stringify(cfg || {}) }),
+  getStrategyTelegram: () => request('/settings/strategy-telegram'),
+  saveStrategyTelegram: (partial) => request('/settings/strategy-telegram', { method: 'POST', body: JSON.stringify(partial || {}) }),
 
   // Settings
   getSettings: () => request('/settings/'),

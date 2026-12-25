@@ -30,6 +30,39 @@ QUOTE_CHUNK = 150
 ROWS_TTL_S = 30.0          # a re-render inside this window reuses the last build
 AVG_VOL_DAYS = 20
 
+# Backfill-broken Telegram alert — fire at most once an hour per process so a broken
+# upstream scraper does not spam the chat on every page refresh.
+_BACKFILL_ALERT_COOLDOWN_S = 3600.0
+_backfill_alert_lock = threading.Lock()
+_backfill_last_alert_at: float = 0.0
+_backfill_last_error: Optional[str] = None
+
+
+def _alert_backfill_broken(error: Optional[str]) -> None:
+    """Fire-and-forget Telegram alert to Bot B when backfill goes down."""
+    global _backfill_last_alert_at, _backfill_last_error
+    now = time.time()
+    with _backfill_alert_lock:
+        if (now - _backfill_last_alert_at) < _BACKFILL_ALERT_COOLDOWN_S \
+                and (error or "") == (_backfill_last_error or ""):
+            return
+        _backfill_last_alert_at = now
+        _backfill_last_error = error or ""
+    try:
+        from core import notify as _NOTIFY
+        if not _NOTIFY.enabled("b"):
+            return
+        _NOTIFY.send(
+            ("⚠️ <b>FII/DII backfill unavailable</b>\n"
+             "The Moneycontrol history source did not answer, so the by-date table shows "
+             "only today's session and days this app captured earlier.\n"
+             f"Reason: {error or 'unknown'}\n"
+             "Older sessions will reappear automatically once the source is back."),
+            bot="b",
+        )
+    except Exception as exc:
+        logger.debug("backfill-broken alert failed: %s", exc)
+
 UNIVERSES = ("NIFTY50", "FII_ACTIVITY", "DII_ACTIVITY", "FII_DII", "ALL", "WATCHLIST")
 
 
@@ -504,6 +537,8 @@ class InstitutionalFlowService:
         # only for today's session (which is genuinely pre-publication) and silently drop the
         # rest so the ledger shows just the days we actually have figures for.
         backfill_broken = not series.get("available")
+        if backfill_broken:
+            _alert_backfill_broken(series.get("error"))
         status_date = status.get("session_date")
         for d in wanted:
             r = rows.get(d)

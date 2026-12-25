@@ -860,6 +860,19 @@ class Engine:
         _ev(trade, "ORDER_PLACED", order_id=trade.entry_order_id,
             adopted=result.get("adopted"), paper=result.get("paper"))
 
+        if mode != "paper" and not result.get("adopted"):
+            try:
+                from core import notify as _NOTIFY
+                _NOTIFY.notify_strategy_order(
+                    "gap_score_orb",
+                    (f"🚀 <b>Gap+Score+ORB · {trade.index_key} {trade.side}</b>\n"
+                     f"BUY {tradingsymbol} · qty {qty}\n"
+                     f"Order {trade.entry_order_id} · tag {trade.entry_order_tag}\n"
+                     f"Trade #{trade.id}"),
+                )
+            except Exception:
+                pass
+
         if mode == "paper":
             # Paper fill right now at best-effort premium / future price.
             fill = self._paper_entry_fill(broker, trade)
@@ -1070,6 +1083,20 @@ class Engine:
             if session is not None:
                 session.state = "SQUARE_OFF_PENDING"
             _ev(trade, "EXIT_PLACED", order_id=trade.exit_order_id, reason=reason)
+            if not result.get("adopted"):
+                try:
+                    from core import notify as _NOTIFY
+                    _entry_px = (f"₹{float(trade.entry_fill_price):.2f}"
+                                 if trade.entry_fill_price is not None else "—")
+                    _NOTIFY.notify_strategy_order(
+                        "gap_score_orb",
+                        (f"🏁 <b>Gap+Score+ORB · {trade.index_key} {trade.side} exit</b>\n"
+                         f"SELL {trade.tradingsymbol} · qty {qty}\n"
+                         f"Entry {_entry_px}\n"
+                         f"Reason {reason} · order {trade.exit_order_id} · Trade #{trade.id}"),
+                    )
+                except Exception:
+                    pass
 
     def _finalize_pnl(self, trade):
         """Compute both planes: spot audit + leg rupees.
