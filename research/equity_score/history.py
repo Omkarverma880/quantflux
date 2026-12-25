@@ -77,7 +77,13 @@ class HistoryCache:
     # ── per-symbol daily payload ───────────────────────────────────
     def get(self, broker, exchange: str, symbol: str, trading_date: date,
             inst_label: Optional[str] = None) -> dict:
-        """Returns the cached daily payload, fetching if stale/missing."""
+        """Returns the cached daily payload, fetching if stale/missing.
+
+        A fully-blank fetch (broker not yet connected, token not yet loaded, HTTP
+        hiccup) is NOT cached — the next tick retries. Only partial or full
+        successes are cached, so a transient failure doesn't poison a symbol for
+        the rest of the day.
+        """
         key = (symbol, trading_date)
         with self._lock:
             cached = self._symbols.get(key)
@@ -87,8 +93,13 @@ class HistoryCache:
             return payload
         payload = self._fetch(broker, exchange, symbol, trading_date)
         payload["inst_label"] = inst_label
-        with self._lock:
-            self._symbols[key] = {k: v for k, v in payload.items() if k != "inst_label"}
+        has_anything = any(payload.get(k) is not None for k in
+                           ("ema20", "ema50", "avg_volume_20d",
+                            "beta", "today_delivery_pct"))
+        if has_anything:
+            with self._lock:
+                self._symbols[key] = {k: v for k, v in payload.items()
+                                       if k != "inst_label"}
         return payload
 
     # ── NIFTY daily history (for beta) ─────────────────────────────

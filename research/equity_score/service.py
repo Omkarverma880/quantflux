@@ -214,6 +214,101 @@ def history(db, user_id: int, symbol: str, day: Optional[date] = None) -> dict:
             "rows": [_row_to_dict(r) for r in rows]}
 
 
+def tape_dates(db, user_id: int, symbol: Optional[str] = None) -> list[str]:
+    """Distinct trading dates we have tape for — optionally filtered by symbol.
+    Used by the Tape viewer's date picker."""
+    q = (db.query(EquityScoreTick.trading_date)
+           .filter(EquityScoreTick.user_id == user_id))
+    if symbol:
+        q = q.filter(EquityScoreTick.symbol == symbol.upper())
+    rows = q.distinct().order_by(EquityScoreTick.trading_date.desc()).limit(365).all()
+    return [r[0].isoformat() for r in rows if r[0]]
+
+
+def tape_clear(db, user_id: int, symbol: Optional[str] = None,
+               before_date: Optional[date] = None) -> int:
+    """Delete bias-tape rows for this user. Returns rows deleted.
+
+    By default: wipes EVERY tick for the user (a full reset — matches the OI Lab
+    bias-tape "clear" semantics). Pass ``symbol`` to limit to one name,
+    ``before_date`` to keep recent and drop older.
+    """
+    q = db.query(EquityScoreTick).filter(EquityScoreTick.user_id == user_id)
+    if symbol:
+        q = q.filter(EquityScoreTick.symbol == symbol.upper())
+    if before_date is not None:
+        q = q.filter(EquityScoreTick.trading_date < before_date)
+    n = q.delete(synchronize_session=False)
+    db.commit()
+    return int(n or 0)
+
+
+def tape_stats(db, user_id: int) -> dict:
+    """How much tape we have — shown in the viewer for confidence."""
+    from sqlalchemy import func
+    row = (db.query(
+                func.count(EquityScoreTick.id).label("n"),
+                func.min(EquityScoreTick.trading_date).label("earliest"),
+                func.max(EquityScoreTick.trading_date).label("latest"),
+                func.count(func.distinct(EquityScoreTick.symbol)).label("symbols"),
+           ).filter(EquityScoreTick.user_id == user_id).one())
+    return {
+        "ticks": int(row.n or 0),
+        "symbols": int(row.symbols or 0),
+        "earliest": row.earliest.isoformat() if row.earliest else None,
+        "latest": row.latest.isoformat() if row.latest else None,
+    }
+
+
+# ── symbol search (for autocomplete) ─────────────────────────────────
+_instruments_cache: dict[str, tuple[float, list]] = {}
+_INST_TTL_S = 6 * 3600.0
+
+
+def search_symbols(broker, query: str, exchange: str = "NSE", limit: int = 15) -> list[dict]:
+    """Return instruments matching the query by tradingsymbol OR company name.
+
+    Broker-dump cached per-exchange for 6 hours. Case-insensitive prefix match on
+    tradingsymbol gets top priority; substring match on name fills the rest.
+    """
+    exch = (exchange or "NSE").strip().upper()
+    q = (query or "").strip().upper()
+    if not q or broker is None:
+        return []
+    import time as _t
+    now = _t.time()
+    hit = _instruments_cache.get(exch)
+    insts: list[dict]
+    if hit and (now - hit[0]) < _INST_TTL_S:
+        insts = hit[1]
+    else:
+        try:
+            raw = broker.get_instruments(exch) or []
+        except Exception as exc:
+            logger.debug("get_instruments(%s) failed: %s", exch, exc)
+            return []
+        # Only cash-equity / BSE equivalents — skip F&O / currency / commodity rows
+        insts = [
+            {"tradingsymbol": (i.get("tradingsymbol") or "").upper(),
+             "name": (i.get("name") or "").strip(),
+             "exchange": i.get("exchange") or exch,
+             "token": int(i.get("instrument_token") or 0),
+             "lot_size": i.get("lot_size") or 1,
+             "segment": i.get("segment") or ""}
+            for i in raw
+            if (i.get("segment") or "").upper() in ("NSE", "BSE")
+               and (i.get("instrument_type") or "").upper() in ("EQ", "")
+        ]
+        _instruments_cache[exch] = (now, insts)
+
+    # Prefix matches first, then name substring matches
+    prefix = [i for i in insts if i["tradingsymbol"].startswith(q)]
+    rest = [i for i in insts if i not in prefix
+                            and (q in i["tradingsymbol"] or q in i["name"].upper())]
+    out = (prefix + rest)[:max(1, min(limit, 40))]
+    return out
+
+
 def _row_to_dict(r: EquityScoreTick) -> dict:
     return {
         "symbol": r.symbol, "exchange": r.exchange,
@@ -333,13 +428,16 @@ def tick(db, user_id: int, broker) -> dict:
             "minute": minute_now, "components": res["components"],
         }
         results.append(row_dict)
-        if res["score"] is not None:
-            try:
-                _upsert_tick(db, user_id, w, day, minute_now, snap, res)
-                saved += 1
-            except Exception as exc:
-                db.rollback()
-                logger.debug("tick persist failed for %s: %s", w["symbol"], exc)
+        # Persist the tick EVEN WHEN the score is None. The components list carries
+        # per-component "skipped: True + reason" so the UI can show the user exactly
+        # which signal is missing (no history yet, delivery pending, etc.) instead of
+        # a blank "Unavailable". Without this, a fresh symbol looks dead on a holiday.
+        try:
+            _upsert_tick(db, user_id, w, day, minute_now, snap, res)
+            saved += 1
+        except Exception as exc:
+            db.rollback()
+            logger.debug("tick persist failed for %s: %s", w["symbol"], exc)
 
     with _tick_lock:
         _last_user_minute[user_id] = minute_now

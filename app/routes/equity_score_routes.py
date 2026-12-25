@@ -85,6 +85,14 @@ async def watchlist_add(payload: WatchAddPayload,
                                display_name=payload.display_name)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+    # Kick a tick so the freshly-added symbol gets scored right away — the user
+    # should not have to wait up to 15 minutes to see the first reading.
+    broker = _broker_for(db, user_id)
+    SV._user_last_tick[user_id] = 0.0
+    try:
+        SV.tick(db, user_id, broker)
+    except Exception:
+        pass
     return {"status": "ok", "row": row}
 
 
@@ -151,3 +159,56 @@ async def tick_now(user_id: int = Depends(login_required),
     # bypass rate-limit: pretend the last tick was long ago
     SV._user_last_tick[user_id] = 0.0
     return SV.tick(db, user_id, broker)
+
+
+# ── bias tape (history) ──────────────────────────────────────────────
+@router.get("/tape/stats")
+async def tape_stats(user_id: int = Depends(login_required),
+                     db: Session = Depends(get_db)):
+    return {"status": "ok", **SV.tape_stats(db, user_id)}
+
+
+@router.get("/tape/dates")
+async def tape_dates(symbol: Optional[str] = None,
+                     user_id: int = Depends(login_required),
+                     db: Session = Depends(get_db)):
+    return {"status": "ok", "dates": SV.tape_dates(db, user_id, symbol=symbol)}
+
+
+class TapeClearPayload(BaseModel):
+    symbol: str | None = None
+    before_date: str | None = None
+    confirm: bool = False
+
+
+@router.post("/tape/clear")
+async def tape_clear(payload: TapeClearPayload,
+                     user_id: int = Depends(login_required),
+                     db: Session = Depends(get_db)):
+    """Purge bias-tape rows. ``confirm=true`` is required to prevent accidents."""
+    if not payload.confirm:
+        raise HTTPException(status_code=400,
+                            detail="confirm=true is required to clear bias tape")
+    before = None
+    if payload.before_date:
+        try:
+            before = date.fromisoformat(payload.before_date)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="before_date must be YYYY-MM-DD")
+    deleted = SV.tape_clear(db, user_id, symbol=payload.symbol, before_date=before)
+    return {"status": "ok", "deleted": deleted}
+
+
+# ── symbol search (autocomplete) ─────────────────────────────────────
+@router.get("/search")
+async def symbol_search(q: str, exchange: str = "NSE", limit: int = 15,
+                        user_id: int = Depends(login_required),
+                        db: Session = Depends(get_db)):
+    """Autocomplete symbols by tradingsymbol or company name."""
+    if not q or len(q) < 1:
+        return {"status": "ok", "matches": []}
+    broker = _broker_for(db, user_id)
+    if broker is None:
+        return {"status": "ok", "matches": [], "note": "Broker not connected"}
+    matches = SV.search_symbols(broker, q, exchange=exchange, limit=limit)
+    return {"status": "ok", "matches": matches}

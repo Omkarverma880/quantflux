@@ -880,6 +880,10 @@ export const api = {
   eqxLatest: () => request('/equity-score/latest'),
   eqxHistory: (symbol, day) => request(`/equity-score/history/${encodeURIComponent(symbol)}${day ? `?day=${encodeURIComponent(day)}` : ''}`),
   eqxTickNow: () => request('/equity-score/tick', { method: 'POST' }),
+  eqxSearch: (q, exch = 'NSE', limit = 15) => request(`/equity-score/search?q=${encodeURIComponent(q)}&exchange=${encodeURIComponent(exch)}&limit=${limit}`),
+  eqxTapeStats: () => request('/equity-score/tape/stats'),
+  eqxTapeDates: (symbol) => request(`/equity-score/tape/dates${symbol ? `?symbol=${encodeURIComponent(symbol)}` : ''}`),
+  eqxTapeClear: (body) => request('/equity-score/tape/clear', { method: 'POST', body: JSON.stringify(body || { confirm: true }) }),
 
   // Settings
   getSettings: () => request('/settings/'),

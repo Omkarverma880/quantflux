@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Activity, RefreshCw, Loader2, Plus, Trash2, Power, PlayCircle, PauseCircle,
   Info, TrendingUp, TrendingDown, Minus, AlertTriangle, Eye, EyeOff,
-  HelpCircle, ChevronDown, ChevronUp, BookOpen,
+  HelpCircle, ChevronDown, ChevronUp, BookOpen, Database, Search,
 } from 'lucide-react';
 import { api } from '../../api';
 
@@ -74,6 +74,8 @@ export default function EquityScore() {
     };
   }, [helpOpen]);
   const pollRef = useRef(null);
+  const fastPollRef = useRef(null);         // short-lived aggressive poll after Add
+  const [tapeOpen, setTapeOpen] = useState(false);
 
   const flash = (m) => { setMsg(m); setTimeout(() => setMsg(''), 2200); };
   const fail = (m) => { setErr(m); setTimeout(() => setErr(''), 4500); };
@@ -152,16 +154,47 @@ export default function EquityScore() {
     } catch (e) { fail(e.message); }
   };
 
-  const addSymbol = async () => {
-    const sym = (symInput || '').trim().toUpperCase();
+  // Fire a short-lived aggressive poll after a symbol is added, so the user
+  // doesn't have to click Refresh Now to see the first score. Polls every 2s
+  // for up to 30s, stops when that symbol's score comes back.
+  const startFastPoll = useCallback((sym) => {
+    if (fastPollRef.current) clearInterval(fastPollRef.current);
+    const started = Date.now();
+    fastPollRef.current = setInterval(async () => {
+      try {
+        const r = await api.eqxLatest();
+        if (r.status === 'ok') {
+          setRows(r.rows || []);
+          setMarketOpen(!!r.market_open);
+          setTradingDate(r.trading_date || '');
+          const row = (r.rows || []).find((x) => x.symbol === sym);
+          const done = row && (row.score != null || (row.components && row.components.length));
+          if (done || Date.now() - started > 30000) {
+            clearInterval(fastPollRef.current);
+            fastPollRef.current = null;
+          }
+        }
+      } catch { /* quiet */ }
+    }, 2000);
+  }, []);
+
+  useEffect(() => () => {
+    if (fastPollRef.current) clearInterval(fastPollRef.current);
+  }, []);
+
+  const addSymbol = async (overrideSymbol) => {
+    const sym = ((overrideSymbol ?? symInput) || '').trim().toUpperCase();
     if (!sym) { fail('Enter a symbol'); return; }
     setAdding(true);
     try {
       await api.eqxWatchAdd({ symbol: sym, exchange: exchInput || 'NSE',
                               display_name: nameInput || null });
       setSymInput(''); setNameInput('');
-      flash(`${sym} added`);
-      await loadLatest();
+      // Backend triggered a tick on add. Immediately refresh, then start a fast
+      // poll in case the first tick lands a second or two later.
+      await Promise.all([loadLatest(), refreshWatchlist()]);
+      startFastPoll(sym);
+      flash(`${sym} added · scoring…`);
     } catch (e) {
       fail(e?.response?.data?.detail || e.message || 'Add failed');
     } finally {
@@ -251,6 +284,14 @@ export default function EquityScore() {
             {marketOpen ? '● Market Open' : '● Market Closed'}
           </span>
           <button
+            onClick={() => setTapeOpen(true)}
+            className="btn-secondary !py-1.5 !px-3 text-xs flex items-center gap-1.5"
+            title="Bias tape — stored history (OI Lab style)"
+          >
+            <Database className="w-3.5 h-3.5" />
+            Tape
+          </button>
+          <button
             onClick={() => setHelpOpen(true)}
             className="btn-secondary !py-1.5 !px-3 text-xs flex items-center gap-1.5"
             title="Open the manual"
@@ -271,6 +312,7 @@ export default function EquityScore() {
 
       {/* ── manual drawer (right-side, opens on demand only) ─ */}
       <HelpDrawer open={helpOpen} onClose={() => setHelpOpen(false)} />
+      <TapeDrawer open={tapeOpen} onClose={() => setTapeOpen(false)} rows={rows} />
 
       {err && (
         <div className="flex items-center gap-2 text-red-300 text-sm bg-red-500/10 border border-red-500/30 px-3 py-2 rounded">
@@ -283,227 +325,707 @@ export default function EquityScore() {
         </div>
       )}
 
-      {/* ── control bar ─────────────────────────────── */}
-      {cfg && (
-        <div className="card p-4 flex flex-wrap items-center gap-4">
-          <button
-            onClick={toggleRunning}
-            className={`flex items-center gap-2 px-3 py-1.5 rounded-md text-sm font-semibold border ${
-              cfg.running
-                ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40 hover:bg-emerald-500/25'
-                : 'bg-gray-700 text-gray-300 border-surface-3 hover:bg-surface-3'}`}
-          >
-            {cfg.running ? <PauseCircle className="w-4 h-4" /> : <PlayCircle className="w-4 h-4" />}
-            {cfg.running ? 'Engine running' : 'Engine paused'}
-          </button>
+      {/* ── summary stat strip ─────────────────────── */}
+      <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
+        <StatTile
+          label="Engine"
+          value={cfg?.running ? 'Running' : 'Paused'}
+          hint={cfg?.running
+            ? `every ${marketOpen ? (cfg?.cadence_s || 60) + 's' : Math.round((cfg?.after_close_cadence_s || 900) / 60) + 'm'}`
+            : 'Resume below'}
+          tone={cfg?.running ? 'ok' : 'off'}
+          onClick={toggleRunning}
+          clickHint={cfg?.running ? 'Pause' : 'Resume'}
+          icon={cfg?.running ? <PlayCircle className="w-4 h-4" /> : <PauseCircle className="w-4 h-4" />}
+        />
+        <StatTile label="Bullish"  value={tally.bull}    tone="bull" icon={<TrendingUp className="w-4 h-4" />} />
+        <StatTile label="Neutral"  value={tally.neutral} tone="neutral" icon={<Minus className="w-4 h-4" />} />
+        <StatTile label="Bearish"  value={tally.bear}    tone="bear" icon={<TrendingDown className="w-4 h-4" />} />
+        <StatTile label="Awaiting data" value={tally.unavail}
+                  tone={tally.unavail ? 'warn' : 'off'} hint={tally.unavail ? 'New symbols need ~5 min' : 'all scored'}
+                  icon={<Loader2 className="w-4 h-4" />} />
+      </div>
 
-          <div className="flex items-center gap-2">
-            <span className="text-xs text-gray-500">Cadence</span>
-            <select
-              value={cfg.cadence_s}
-              onChange={(e) => changeCadence(e.target.value)}
-              className="input-field !py-1 !px-2 text-sm"
-            >
-              <option value="60">1 minute</option>
-              <option value="120">2 minutes</option>
-              <option value="300">5 minutes</option>
-              <option value="600">10 minutes</option>
-            </select>
-          </div>
-
-          <div className="flex items-center gap-4 ml-auto text-xs">
-            <span className="text-emerald-400">● Bullish: {tally.bull}</span>
-            <span className="text-gray-400">● Neutral: {tally.neutral}</span>
-            <span className="text-red-400">● Bearish: {tally.bear}</span>
-            {tally.unavail > 0 && (
-              <span className="text-amber-400">● No data: {tally.unavail}</span>
-            )}
+      {/* ── market-closed context banner (when relevant) ─────────── */}
+      {!marketOpen && (
+        <div className="rounded-lg border border-amber-500/30 bg-amber-500/5 px-4 py-2.5 flex items-start gap-3">
+          <Info className="w-4 h-4 text-amber-400 mt-0.5 shrink-0" />
+          <div className="text-xs text-amber-200 leading-relaxed">
+            Market is closed. Scores shown use each symbol's <strong>most recent available data</strong> — last-close
+            prices, 20-day history, and whatever delivery data NSE has published. New ticks run every 15 minutes
+            after close so evening delivery updates flow in automatically. Order-book imbalance is the only
+            component that drops out outside market hours (the score reweights over the other six).
           </div>
         </div>
       )}
 
-      {/* ── watchlist editor ────────────────────────── */}
-      <div className="card p-4">
-        <div className="flex items-center justify-between mb-3">
-          <h3 className="font-semibold text-gray-200">Watchlist</h3>
-          <span className="text-[11px] text-gray-500">{watchlist.length} symbol(s)</span>
+      {/* ── main workspace: watchlist on the left, score cards on the right ─── */}
+      <div className="grid grid-cols-1 lg:grid-cols-[320px_1fr] gap-4">
+
+        {/* LEFT — watchlist panel */}
+        <div className="card p-4 lg:sticky lg:top-4 h-max">
+          <div className="flex items-center justify-between mb-3">
+            <h3 className="font-semibold text-gray-100 flex items-center gap-2">
+              <Eye className="w-4 h-4 text-brand-400" /> Watchlist
+            </h3>
+            <span className="text-[11px] text-gray-500">{watchlist.length}</span>
+          </div>
+
+          <div className="space-y-2 mb-3">
+            <SymbolAutocomplete
+              value={symInput}
+              onChange={setSymInput}
+              exchange={exchInput}
+              onPick={(pick) => {
+                setSymInput(pick.tradingsymbol);
+                if (pick.name && !nameInput) setNameInput(pick.name);
+              }}
+              onEnter={() => addSymbol()}
+            />
+            <div className="flex gap-2">
+              <select
+                value={exchInput}
+                onChange={(e) => setExchInput(e.target.value)}
+                className="input-field !py-1.5 text-sm w-24"
+              >
+                <option value="NSE">NSE</option>
+                <option value="BSE">BSE</option>
+              </select>
+              <input
+                value={nameInput}
+                onChange={(e) => setNameInput(e.target.value)}
+                placeholder="Note (optional)"
+                className="input-field !py-1.5 text-sm flex-1"
+                onKeyDown={(e) => { if (e.key === 'Enter') addSymbol(); }}
+              />
+            </div>
+            <button
+              onClick={() => addSymbol()}
+              disabled={adding || !symInput}
+              className="btn-primary !py-1.5 !px-3 text-sm flex items-center justify-center gap-1.5 w-full"
+            >
+              {adding ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />}
+              Add to watchlist
+            </button>
+          </div>
+
+          {watchlist.length === 0 ? (
+            <div className="text-[11px] text-gray-500 italic border border-dashed border-surface-3 rounded p-3 text-center">
+              Empty watchlist. Start with 5–15 names you actively track.
+            </div>
+          ) : (
+            <div className="space-y-1 max-h-[380px] overflow-y-auto pr-1">
+              {watchlist.map((w) => (
+                <div key={w.id}
+                     className={`flex items-center gap-2 text-xs px-2 py-1.5 rounded border ${
+                       w.enabled
+                         ? 'bg-surface-2 border-surface-3 text-gray-200'
+                         : 'bg-surface-1/50 border-surface-3 text-gray-500'
+                     }`}>
+                  <span className={`font-mono font-semibold ${w.enabled ? '' : 'line-through'}`}>
+                    {w.symbol}
+                  </span>
+                  {w.display_name && (
+                    <span className="text-[10px] text-gray-500 truncate flex-1">{w.display_name}</span>
+                  )}
+                  {!w.display_name && <span className="flex-1" />}
+                  <button
+                    title={w.enabled ? 'Pause this symbol' : 'Resume this symbol'}
+                    onClick={() => toggleWatchlistEntry(w.id, w.enabled)}
+                    className="text-gray-500 hover:text-brand-400"
+                  >
+                    {w.enabled ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+                  </button>
+                  <button
+                    title="Remove"
+                    onClick={() => removeByWatchlistId(w.id, w.symbol)}
+                    className="text-gray-500 hover:text-red-400"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <div className="mt-3 pt-3 border-t border-surface-3/60">
+            <div className="flex items-center justify-between text-[11px] text-gray-500">
+              <span>Cadence (live hrs)</span>
+              <select
+                value={cfg?.cadence_s || 60}
+                onChange={(e) => changeCadence(e.target.value)}
+                className="input-field !py-0.5 !px-1.5 text-[11px]"
+              >
+                <option value="60">1 min</option>
+                <option value="120">2 min</option>
+                <option value="300">5 min</option>
+                <option value="600">10 min</option>
+              </select>
+            </div>
+          </div>
         </div>
-        <div className="flex flex-wrap gap-2 mb-3">
-          <input
-            value={symInput}
-            onChange={(e) => setSymInput(e.target.value.toUpperCase())}
-            placeholder="Symbol (e.g. RELIANCE)"
-            className="input-field !py-1.5 text-sm w-48"
-            onKeyDown={(e) => { if (e.key === 'Enter') addSymbol(); }}
-          />
-          <select
-            value={exchInput}
-            onChange={(e) => setExchInput(e.target.value)}
-            className="input-field !py-1.5 text-sm w-24"
-          >
-            <option value="NSE">NSE</option>
-            <option value="BSE">BSE</option>
-          </select>
-          <input
-            value={nameInput}
-            onChange={(e) => setNameInput(e.target.value)}
-            placeholder="Friendly name (optional)"
-            className="input-field !py-1.5 text-sm flex-1 min-w-[180px]"
-            onKeyDown={(e) => { if (e.key === 'Enter') addSymbol(); }}
-          />
+
+        {/* RIGHT — score cards */}
+        <div className="space-y-3">
+          <div className="flex items-center justify-between">
+            <h3 className="font-semibold text-gray-100 flex items-center gap-2">
+              <Activity className="w-4 h-4 text-brand-400" /> Score board
+              {tradingDate && (
+                <span className="text-[11px] text-gray-500 font-mono">· {tradingDate}</span>
+              )}
+            </h3>
+            <span className="text-[11px] text-gray-500">sorted bullish → bearish</span>
+          </div>
+
+          {busy ? (
+            <div className="card p-8 flex items-center justify-center text-gray-500">
+              <Loader2 className="w-5 h-5 animate-spin mr-2" /> Loading…
+            </div>
+          ) : sortedRows.length === 0 ? (
+            <div className="card p-8 text-center">
+              <Activity className="w-12 h-12 text-gray-600 mx-auto mb-3" />
+              <p className="text-sm text-gray-400 mb-1">No symbols yet</p>
+              <p className="text-[11px] text-gray-500">
+                Add a stock on the left — its score lands within seconds.
+              </p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+              {sortedRows.map((r) => (
+                <ScoreCard
+                  key={`${r.exchange}:${r.symbol}`}
+                  row={r}
+                  expanded={expanded === r.symbol}
+                  onToggle={() => setExpanded((p) => p === r.symbol ? null : r.symbol)}
+                />
+              ))}
+            </div>
+          )}
+
+          {/* legend / footnote */}
+          <div className="text-[11px] text-gray-600 flex items-start gap-2 pt-1">
+            <Info className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+            <p>
+              Score runs −100 → +100 using the same method as the OI Lab bias. Thresholds: ≥ +35 Strong Bullish,
+              ≥ +12 Bullish, ±12 Neutral, ≤ −12 Bearish, ≤ −35 Strong Bearish. Click <em>Why?</em> on any card to
+              see which of the seven components pushed the number. Open the <em>Manual</em> (top right) for the
+              full guide.
+            </p>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ─────────────────────────── building blocks ─────────────────────────── */
+
+function StatTile({ label, value, hint, tone = 'off', icon, onClick, clickHint }) {
+  const tones = {
+    ok:      'border-emerald-500/40 bg-emerald-500/5   text-emerald-300',
+    bull:    'border-emerald-500/40 bg-emerald-500/5   text-emerald-400',
+    bear:    'border-red-500/40     bg-red-500/5       text-red-400',
+    neutral: 'border-surface-3      bg-surface-2/50    text-gray-300',
+    warn:    'border-amber-500/40   bg-amber-500/5     text-amber-300',
+    off:     'border-surface-3      bg-surface-2/40    text-gray-400',
+  };
+  const Wrap = onClick ? 'button' : 'div';
+  return (
+    <Wrap
+      {...(onClick ? { onClick, type: 'button' } : {})}
+      className={`${tones[tone]} border rounded-lg px-3 py-2.5 text-left transition-colors ${onClick ? 'hover:bg-surface-2 cursor-pointer' : ''}`}
+      title={clickHint}
+    >
+      <div className="flex items-center gap-1.5 text-[10px] uppercase tracking-wider opacity-70">
+        {icon}<span>{label}</span>
+      </div>
+      <div className="mt-1 font-bold text-lg font-mono leading-tight">{value}</div>
+      {hint && <div className="text-[10.5px] opacity-70 mt-0.5">{hint}</div>}
+    </Wrap>
+  );
+}
+
+function ScoreCard({ row, expanded, onToggle }) {
+  const s = row.score;
+  const label = row.label;
+  // Big colour gradient background per label
+  const bgGrad = (() => {
+    if (s == null) return 'from-amber-500/10 to-surface-1 border-amber-500/30';
+    if (s >=  35)  return 'from-emerald-500/20 to-surface-1 border-emerald-500/40';
+    if (s >=  12)  return 'from-emerald-500/10 to-surface-1 border-emerald-500/30';
+    if (s >  -12)  return 'from-gray-500/10 to-surface-1 border-surface-3';
+    if (s >  -35)  return 'from-red-500/10 to-surface-1 border-red-500/30';
+    return 'from-red-500/20 to-surface-1 border-red-500/40';
+  })();
+  const scoreTxt = s == null ? '—' : (s > 0 ? `+${s}` : s.toString());
+  const changeTone = row.day_change_pct == null ? 'text-gray-500'
+    : row.day_change_pct > 0 ? 'text-emerald-400'
+    : row.day_change_pct < 0 ? 'text-red-400' : 'text-gray-300';
+  const skippedReasons = (row.components || []).filter((c) => c.skipped);
+  const presentCount = (row.components || []).length - skippedReasons.length;
+  return (
+    <div className={`bg-gradient-to-br ${bgGrad} border rounded-lg overflow-hidden transition-shadow hover:shadow-lg`}>
+      <div className="p-3.5">
+        <div className="flex items-start justify-between gap-2 mb-2">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="font-mono font-bold text-gray-100 text-base truncate">{row.symbol}</span>
+              <span className="text-[10px] text-gray-500 font-mono">{row.exchange}</span>
+              {row.stale && row.trading_date && (
+                <span className="text-[9.5px] px-1.5 py-px rounded border bg-amber-500/10 border-amber-500/40 text-amber-300"
+                      title={`Score is from ${row.trading_date}. Updates on the next trading session.`}>
+                  as of {row.trading_date}
+                </span>
+              )}
+            </div>
+            {row.display_name && <div className="text-[11px] text-gray-500 truncate">{row.display_name}</div>}
+          </div>
+          <span className={`text-[10.5px] px-2 py-0.5 rounded border shrink-0 ${labelClass(label)}`}>
+            {label || 'Unavailable'}
+          </span>
+        </div>
+
+        <div className="flex items-center justify-between gap-3 mb-1">
+          <ScoreGauge score={s} />
+          <div className="text-right">
+            <div className="font-mono text-sm text-gray-200">{priceFmt(row.last_price)}</div>
+            <div className={`font-mono text-xs ${changeTone}`}>{pctFmt(row.day_change_pct)}</div>
+          </div>
+        </div>
+
+        {/* Mini component mini-bars */}
+        {row.components && row.components.length > 0 && (
+          <MiniBars components={row.components} />
+        )}
+
+        {/* State line */}
+        <div className="flex items-center justify-between text-[10.5px] text-gray-500 mt-2.5">
+          <span>
+            {s == null
+              ? (skippedReasons.length
+                  ? `No data yet (${skippedReasons.length} components pending)`
+                  : 'Awaiting first tick')
+              : `${presentCount}/${(row.components || []).length} signals present`}
+          </span>
           <button
-            onClick={addSymbol}
-            disabled={adding || !symInput}
-            className="btn-primary !py-1.5 !px-3 text-sm flex items-center gap-1.5"
+            onClick={onToggle}
+            className="text-brand-400 hover:text-brand-300 font-medium"
           >
-            {adding ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />}
-            Add
+            {expanded ? 'Hide' : 'Why?'}
           </button>
         </div>
-        {watchlist.length === 0 ? (
-          <p className="text-xs text-gray-500 italic">No symbols yet. Add up to ~15 for a focused desk, or more for a screener.</p>
-        ) : (
-          <div className="flex flex-wrap gap-1.5">
-            {watchlist.map((w) => (
-              <span key={w.id}
-                    className={`inline-flex items-center gap-1.5 text-xs px-2 py-1 rounded border ${
-                      w.enabled
-                        ? 'bg-surface-2 border-surface-3 text-gray-200'
-                        : 'bg-surface-1 border-surface-3 text-gray-500 line-through'
-                    }`}>
-                <span className="font-mono">{w.symbol}</span>
-                {w.display_name && <span className="text-gray-500">· {w.display_name}</span>}
-                <button
-                  title={w.enabled ? 'Disable' : 'Enable'}
-                  onClick={() => toggleWatchlistEntry(w.id, w.enabled)}
-                  className="hover:text-brand-400"
-                >
-                  {w.enabled ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
-                </button>
-                <button
-                  title="Remove"
-                  onClick={() => removeByWatchlistId(w.id, w.symbol)}
-                  className="hover:text-red-400"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
-              </span>
-            ))}
-          </div>
-        )}
       </div>
 
-      {/* ── score board ────────────────────────────── */}
-      <div className="card p-4">
-        <div className="flex items-center justify-between mb-3">
-          <h3 className="font-semibold text-gray-200">
-            Score board
-            {tradingDate && <span className="text-xs text-gray-500 ml-2 font-mono">· {tradingDate}</span>}
-          </h3>
-          <span className="text-[11px] text-gray-500">Sorted bullish → bearish</span>
+      {expanded && (
+        <div className="border-t border-surface-3 bg-surface-1/60 px-3.5 py-3">
+          <ComponentBreakdown components={row.components || []} />
         </div>
-        {busy ? (
-          <div className="flex items-center justify-center py-8 text-gray-500">
-            <Loader2 className="w-5 h-5 animate-spin mr-2" /> Loading…
-          </div>
-        ) : sortedRows.length === 0 ? (
-          <p className="text-sm text-gray-500 italic py-6 text-center">
-            Add a symbol above to see its score. The engine ticks every {cfg?.cadence_s ?? 60}s during market hours.
-          </p>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm">
-              <thead className="text-[11px] text-gray-500 uppercase tracking-wider border-b border-surface-3">
-                <tr>
-                  <th className="text-left py-2 px-2">Symbol</th>
-                  <th className="text-left py-2 px-2">Signal</th>
-                  <th className="text-right py-2 px-2">Score</th>
-                  <th className="text-right py-2 px-2">Last price</th>
-                  <th className="text-right py-2 px-2">Day %</th>
-                  <th className="text-right py-2 px-2">Minute</th>
-                  <th className="text-center py-2 px-2">Trend</th>
-                  <th className="text-center py-2 px-2"></th>
-                </tr>
-              </thead>
-              <tbody>
-                {sortedRows.map((r) => {
-                  const isOpen = expanded === r.symbol;
-                  return (
-                    <React.Fragment key={`${r.exchange}:${r.symbol}`}>
-                      <tr className="border-b border-surface-3/50 hover:bg-surface-2/40">
-                        <td className="py-2 px-2">
-                          <div className="flex items-center gap-2">
-                            <span className="font-mono font-semibold text-gray-100">{r.symbol}</span>
-                            {r.stale && r.trading_date && (
-                              <span className="text-[9.5px] px-1.5 py-px rounded border bg-amber-500/10 border-amber-500/40 text-amber-300"
-                                    title={`Last available score was from ${r.trading_date}. New scores will arrive on the next trading day.`}>
-                                as of {r.trading_date}
-                              </span>
-                            )}
-                          </div>
-                          {r.display_name && <div className="text-[11px] text-gray-500">{r.display_name}</div>}
-                        </td>
-                        <td className="py-2 px-2">
-                          <span className={`text-[11px] px-2 py-0.5 rounded border ${labelClass(r.label)}`}>
-                            {r.label || 'Unavailable'}
-                          </span>
-                        </td>
-                        <td className={`py-2 px-2 text-right font-mono font-bold text-lg ${scoreColour(r.score)}`}>
-                          {r.score == null ? '—' : (r.score > 0 ? `+${r.score}` : r.score)}
-                        </td>
-                        <td className="py-2 px-2 text-right font-mono text-gray-200">{priceFmt(r.last_price)}</td>
-                        <td className={`py-2 px-2 text-right font-mono ${
-                          r.day_change_pct == null ? 'text-gray-500'
-                            : r.day_change_pct > 0 ? 'text-emerald-400'
-                            : r.day_change_pct < 0 ? 'text-red-400' : 'text-gray-300'
-                        }`}>
-                          {pctFmt(r.day_change_pct)}
-                        </td>
-                        <td className="py-2 px-2 text-right text-xs text-gray-500 font-mono">
-                          {r.minute == null ? '—'
-                            : `${Math.floor(r.minute / 60).toString().padStart(2, '0')}:${(r.minute % 60).toString().padStart(2, '0')}`}
-                        </td>
-                        <td className="py-2 px-2 text-center">
-                          {r.day_change_pct == null ? <Minus className="w-4 h-4 text-gray-500 inline" />
-                            : r.day_change_pct > 0 ? <TrendingUp className="w-4 h-4 text-emerald-400 inline" />
-                            : r.day_change_pct < 0 ? <TrendingDown className="w-4 h-4 text-red-400 inline" />
-                            : <Minus className="w-4 h-4 text-gray-500 inline" />}
-                        </td>
-                        <td className="py-2 px-2 text-center">
-                          <button
-                            onClick={() => setExpanded(isOpen ? null : r.symbol)}
-                            className="text-xs text-brand-400 hover:text-brand-300"
-                          >
-                            {isOpen ? 'Hide' : 'Why?'}
-                          </button>
-                        </td>
-                      </tr>
-                      {isOpen && (
-                        <tr className="bg-surface-1/60">
-                          <td colSpan={8} className="px-4 py-3">
-                            <ComponentBreakdown components={r.components} />
-                          </td>
-                        </tr>
-                      )}
-                    </React.Fragment>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </div>
+      )}
+    </div>
+  );
+}
 
-      {/* ── footnote ───────────────────────────────── */}
-      <div className="text-[11px] text-gray-600 flex items-start gap-2">
-        <Info className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-        <p>
-          The score ranges from −100 to +100. ≥ +35 Strong Bullish, ≥ +12 Bullish, ±12 Neutral, ≤ −12 Bearish,
-          ≤ −35 Strong Bearish. It measures <em>positioning pressure right now</em> (delivery, rvol, trend, alpha,
-          range, order book, institutional footprint), not a direction forecast. Use it as a ranking or filter,
-          paired with your own levels and setup — never as a standalone buy/sell signal.
-        </p>
+function ScoreGauge({ score }) {
+  // Semi-circular dial, 160×90 viewport, -100..+100 maps to 180°..0°.
+  const W = 170, H = 96, R = 70, CX = W / 2, CY = H - 8;
+  const clamped = score == null ? 0 : Math.max(-100, Math.min(100, score));
+  // 180° at s=-100, 0° at s=+100 (sweep left→right as score rises)
+  const angle = (180 - ((clamped + 100) / 200) * 180) * (Math.PI / 180);
+  const nx = CX + R * Math.cos(angle);
+  const ny = CY - R * Math.sin(angle);
+  // Band arcs (each 36° wide — 5 bands × 36° = 180°)
+  const bandPath = (startDeg, endDeg) => {
+    const a1 = (180 - startDeg) * (Math.PI / 180);
+    const a2 = (180 - endDeg) * (Math.PI / 180);
+    const x1 = CX + R * Math.cos(a1), y1 = CY - R * Math.sin(a1);
+    const x2 = CX + R * Math.cos(a2), y2 = CY - R * Math.sin(a2);
+    const large = Math.abs(endDeg - startDeg) > 180 ? 1 : 0;
+    return `M ${x1} ${y1} A ${R} ${R} 0 ${large} 1 ${x2} ${y2}`;
+  };
+  const bands = [
+    [0,    36,  '#7f1d1d'],   // strong bear
+    [36,   77,  '#b45309'],   // bear       (−100..−12 maps to 0..88°; break at ±35→36°)
+    [77,   103, '#4b5563'],   // neutral
+    [103,  144, '#047857'],   // bull
+    [144,  180, '#064e3b'],   // strong bull
+  ];
+  const txtColour = score == null ? '#94a3b8'
+    : score >=  35 ? '#6ee7b7'
+    : score >=  12 ? '#34d399'
+    : score >  -12 ? '#e5e7eb'
+    : score >  -35 ? '#f87171'
+    : '#fca5a5';
+  return (
+    <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} className="shrink-0">
+      {bands.map(([s0, s1, fill], i) => (
+        <path key={i} d={bandPath(s0, s1)} stroke={fill} strokeWidth="11"
+              fill="none" strokeLinecap="butt" opacity="0.85" />
+      ))}
+      {/* Needle */}
+      <line x1={CX} y1={CY} x2={nx} y2={ny}
+            stroke={txtColour} strokeWidth="2.5" strokeLinecap="round" />
+      <circle cx={CX} cy={CY} r="4" fill={txtColour} />
+      {/* Big score text */}
+      <text x={CX} y={CY - 24} textAnchor="middle"
+            fill={txtColour} style={{ fontFamily: 'ui-monospace, monospace',
+                                       fontWeight: 900, fontSize: '22px' }}>
+        {score == null ? '—' : (score > 0 ? `+${score}` : score.toString())}
+      </text>
+      {/* Scale ticks */}
+      <text x="12"  y={CY} fill="#64748b" style={{ fontSize: '9px' }}>-100</text>
+      <text x={W - 20} y={CY} fill="#64748b" style={{ fontSize: '9px' }}>+100</text>
+    </svg>
+  );
+}
+
+function SymbolAutocomplete({ value, onChange, exchange = 'NSE', onPick, onEnter }) {
+  const [sugs, setSugs] = useState([]);
+  const [open, setOpen] = useState(false);
+  const [highlight, setHighlight] = useState(-1);
+  const [loading, setLoading] = useState(false);
+  const debounceRef = useRef(null);
+  const boxRef = useRef(null);
+
+  // Debounced search
+  useEffect(() => {
+    if (debounceRef.current) clearTimeout(debounceRef.current);
+    const q = (value || '').trim();
+    if (q.length < 1) { setSugs([]); setOpen(false); return; }
+    debounceRef.current = setTimeout(async () => {
+      setLoading(true);
+      try {
+        const r = await api.eqxSearch(q, exchange, 12);
+        if (r.status === 'ok') {
+          setSugs(r.matches || []);
+          setOpen(true);
+          setHighlight(-1);
+        }
+      } catch { /* quiet */ }
+      finally { setLoading(false); }
+    }, 180);
+    return () => debounceRef.current && clearTimeout(debounceRef.current);
+  }, [value, exchange]);
+
+  // Close on outside click
+  useEffect(() => {
+    const onDoc = (e) => {
+      if (boxRef.current && !boxRef.current.contains(e.target)) setOpen(false);
+    };
+    document.addEventListener('mousedown', onDoc);
+    return () => document.removeEventListener('mousedown', onDoc);
+  }, []);
+
+  const pick = (s) => {
+    onChange(s.tradingsymbol);
+    onPick && onPick(s);
+    setOpen(false);
+  };
+
+  const onKeyDown = (e) => {
+    if (e.key === 'ArrowDown') { e.preventDefault(); setHighlight((h) => Math.min(sugs.length - 1, h + 1)); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); setHighlight((h) => Math.max(-1, h - 1)); }
+    else if (e.key === 'Enter') {
+      if (open && highlight >= 0 && sugs[highlight]) { e.preventDefault(); pick(sugs[highlight]); }
+      else { onEnter && onEnter(); }
+    } else if (e.key === 'Escape') { setOpen(false); }
+  };
+
+  return (
+    <div ref={boxRef} className="relative">
+      <div className="relative">
+        <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-gray-500 pointer-events-none" />
+        <input
+          value={value}
+          onChange={(e) => onChange(e.target.value.toUpperCase())}
+          onKeyDown={onKeyDown}
+          onFocus={() => { if (sugs.length) setOpen(true); }}
+          placeholder="Symbol or company — e.g. RELIANCE or Infosys"
+          className="input-field !pl-8 !py-1.5 text-sm w-full"
+          autoComplete="off"
+          spellCheck={false}
+        />
+        {loading && <Loader2 className="absolute right-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 animate-spin text-gray-500" />}
       </div>
+      {open && sugs.length > 0 && (
+        <div className="absolute z-20 mt-1 w-full max-h-64 overflow-y-auto bg-surface-1 border border-surface-3 rounded-md shadow-xl">
+          {sugs.map((s, i) => (
+            <button
+              key={`${s.exchange}:${s.tradingsymbol}:${s.token}`}
+              type="button"
+              onClick={() => pick(s)}
+              onMouseEnter={() => setHighlight(i)}
+              className={`w-full text-left px-3 py-1.5 text-xs flex items-center gap-2 ${
+                i === highlight ? 'bg-brand-500/15 text-brand-200'
+                                : 'hover:bg-surface-2 text-gray-200'}`}
+            >
+              <span className="font-mono font-semibold text-white">{s.tradingsymbol}</span>
+              {s.name && <span className="text-gray-500 truncate flex-1">{s.name}</span>}
+              <span className="text-[9.5px] text-gray-600">{s.exchange}</span>
+            </button>
+          ))}
+        </div>
+      )}
+      {open && sugs.length === 0 && !loading && (value || '').length >= 1 && (
+        <div className="absolute z-20 mt-1 w-full bg-surface-1 border border-surface-3 rounded-md px-3 py-2 text-[11px] text-gray-500">
+          No matches. Broker may not be connected, or try a longer prefix.
+        </div>
+      )}
+    </div>
+  );
+}
+
+function TapeDrawer({ open, onClose, rows }) {
+  const [stats, setStats] = useState(null);
+  const [selectedSym, setSelectedSym] = useState(null);
+  const [history, setHistory] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const [clearing, setClearing] = useState(false);
+  const [confirmClear, setConfirmClear] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    api.eqxTapeStats().then((r) => r.status === 'ok' && setStats(r)).catch(() => {});
+    setSelectedSym((rows[0] || {}).symbol || null);
+  }, [open, rows]);
+
+  useEffect(() => {
+    if (!open || !selectedSym) return undefined;
+    setLoading(true);
+    api.eqxHistory(selectedSym).then((r) => {
+      if (r.status === 'ok') setHistory(r);
+    }).catch(() => {}).finally(() => setLoading(false));
+  }, [open, selectedSym]);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const onKey = (e) => { if (e.key === 'Escape') onClose(); };
+    window.addEventListener('keydown', onKey);
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => { window.removeEventListener('keydown', onKey); document.body.style.overflow = prev; };
+  }, [open, onClose]);
+
+  const doClear = async (opts = {}) => {
+    setClearing(true);
+    try {
+      const r = await api.eqxTapeClear({ confirm: true, ...opts });
+      if (r.status === 'ok') {
+        const s = await api.eqxTapeStats();
+        if (s.status === 'ok') setStats(s);
+        setHistory(null);
+        setConfirmClear(false);
+      }
+    } catch { /* quiet */ }
+    finally { setClearing(false); }
+  };
+
+  return (
+    <div
+      className={`fixed inset-0 z-50 transition-opacity duration-200 ${
+        open ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'}`}
+      aria-hidden={!open}
+    >
+      <div onClick={onClose} className="absolute inset-0 bg-black/60 backdrop-blur-sm" />
+      <aside
+        className={`absolute right-0 top-0 h-full w-full sm:w-[640px] max-w-[96vw]
+                    bg-surface-1 border-l border-surface-3 shadow-[0_0_40px_rgba(0,0,0,0.6)]
+                    flex flex-col transform transition-transform duration-250 ease-out
+                    ${open ? 'translate-x-0' : 'translate-x-full'}`}
+        role="dialog" aria-modal="true" aria-label="Bias tape"
+      >
+        <div className="flex items-center justify-between px-5 py-3 border-b border-surface-3 bg-gradient-to-r from-brand-500/10 to-transparent">
+          <div className="flex items-center gap-2">
+            <Database className="w-5 h-5 text-brand-400" />
+            <h3 className="font-semibold text-gray-100">Bias tape</h3>
+            {stats && (
+              <span className="text-[10.5px] text-gray-500 font-mono">
+                {stats.ticks} ticks · {stats.symbols} symbols
+                {stats.earliest && stats.latest && ` · ${stats.earliest} → ${stats.latest}`}
+              </span>
+            )}
+          </div>
+          <button onClick={onClose}
+                  className="p-1.5 rounded hover:bg-surface-3 text-gray-400 hover:text-white transition-colors"
+                  title="Close (Esc)" aria-label="Close tape">
+            <svg xmlns="http://www.w3.org/2000/svg" className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+              <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+            </svg>
+          </button>
+        </div>
+
+        <div className="px-5 py-3 border-b border-surface-3 bg-surface-2/50">
+          <p className="text-[11.5px] text-gray-400 leading-relaxed">
+            Every score tick is stored on your own private bias tape, keyed by <span className="font-mono">(symbol, date, minute)</span>.
+            History is kept indefinitely — even if you remove a symbol from your watchlist, its past scores stay here. Clear manually only.
+          </p>
+        </div>
+
+        <div className="flex-1 overflow-y-auto px-5 py-4 space-y-3">
+          <div>
+            <label className="text-[11px] text-gray-500 uppercase tracking-wider">Symbol</label>
+            <select value={selectedSym || ''}
+                    onChange={(e) => setSelectedSym(e.target.value)}
+                    className="input-field !py-1.5 text-sm w-full mt-1">
+              {rows.length === 0 && <option value="">(watchlist is empty)</option>}
+              {rows.map((r) => (
+                <option key={r.symbol} value={r.symbol}>
+                  {r.symbol}{r.display_name ? ` · ${r.display_name}` : ''}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <div className="text-[11px] text-gray-500 uppercase tracking-wider mb-1">
+              Today's score · {selectedSym || '—'}
+            </div>
+            {loading ? (
+              <div className="h-32 flex items-center justify-center text-gray-500">
+                <Loader2 className="w-4 h-4 animate-spin mr-2" /> Loading…
+              </div>
+            ) : history && history.rows && history.rows.length > 0 ? (
+              <TapeChart rows={history.rows} />
+            ) : (
+              <div className="h-32 flex items-center justify-center text-sm text-gray-500 italic border border-dashed border-surface-3 rounded">
+                No tape yet for this symbol today.
+              </div>
+            )}
+          </div>
+
+          <div className="pt-3 border-t border-surface-3">
+            <div className="text-[11px] text-gray-500 uppercase tracking-wider mb-2">Maintenance</div>
+            {!confirmClear ? (
+              <button onClick={() => setConfirmClear(true)}
+                      className="btn-secondary !py-1.5 !px-3 text-sm flex items-center gap-1.5">
+                <Trash2 className="w-3.5 h-3.5" /> Clear entire tape…
+              </button>
+            ) : (
+              <div className="rounded-md border border-red-500/40 bg-red-500/5 p-3">
+                <p className="text-xs text-red-200 mb-3">
+                  Delete <strong>all {stats?.ticks ?? '…'}</strong> stored ticks for your account? This cannot be undone.
+                </p>
+                <div className="flex gap-2">
+                  <button onClick={() => doClear()}
+                          disabled={clearing}
+                          className="btn-primary !bg-red-600 hover:!bg-red-700 !py-1 !px-3 text-xs flex items-center gap-1.5">
+                    {clearing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}
+                    Yes, delete everything
+                  </button>
+                  <button onClick={() => setConfirmClear(false)} disabled={clearing}
+                          className="btn-secondary !py-1 !px-3 text-xs">Cancel</button>
+                </div>
+              </div>
+            )}
+            {selectedSym && (
+              <button onClick={() => doClear({ symbol: selectedSym })}
+                      disabled={clearing}
+                      className="mt-2 text-[11px] text-gray-400 hover:text-red-400 underline">
+                or clear only {selectedSym}'s tape
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="px-5 py-3 border-t border-surface-3 flex items-center justify-between text-[11px] text-gray-500">
+          <span>Press <kbd className="px-1.5 py-0.5 rounded bg-surface-2 border border-surface-3 text-gray-300 font-mono">Esc</kbd> to close</span>
+          <button onClick={onClose} className="btn-secondary !py-1 !px-3 text-xs">Done</button>
+        </div>
+      </aside>
+    </div>
+  );
+}
+
+function TapeChart({ rows }) {
+  // Inline SVG sparkline — score (y) vs minute of day (x). No library, no deps.
+  const W = 580, H = 150, PAD = { l: 30, r: 10, t: 10, b: 20 };
+  const minutes = rows.map((r) => r.minute).filter((v) => v != null);
+  const scores = rows.map((r) => r.score).filter((v) => v != null);
+  if (minutes.length === 0 || scores.length === 0) return null;
+  const minM = Math.min(...minutes), maxM = Math.max(...minutes);
+  const spanM = Math.max(1, maxM - minM);
+  const xAt = (m) => PAD.l + ((m - minM) / spanM) * (W - PAD.l - PAD.r);
+  const yAt = (s) => {
+    // -100..+100 → H-PAD.b..PAD.t
+    const t = (100 - s) / 200;
+    return PAD.t + t * (H - PAD.t - PAD.b);
+  };
+  const path = rows
+    .filter((r) => r.score != null && r.minute != null)
+    .map((r, i) => `${i === 0 ? 'M' : 'L'} ${xAt(r.minute).toFixed(1)} ${yAt(r.score).toFixed(1)}`)
+    .join(' ');
+  const last = rows[rows.length - 1] || {};
+  return (
+    <svg width="100%" height={H} viewBox={`0 0 ${W} ${H}`} className="bg-surface-2/50 rounded border border-surface-3">
+      {/* Threshold bands */}
+      <rect x={PAD.l} y={yAt(100)} width={W - PAD.l - PAD.r} height={yAt(35) - yAt(100)} fill="#064e3b" opacity="0.25" />
+      <rect x={PAD.l} y={yAt(35)}  width={W - PAD.l - PAD.r} height={yAt(12) - yAt(35)}  fill="#047857" opacity="0.18" />
+      <rect x={PAD.l} y={yAt(12)}  width={W - PAD.l - PAD.r} height={yAt(-12) - yAt(12)} fill="#374151" opacity="0.18" />
+      <rect x={PAD.l} y={yAt(-12)} width={W - PAD.l - PAD.r} height={yAt(-35) - yAt(-12)} fill="#b45309" opacity="0.18" />
+      <rect x={PAD.l} y={yAt(-35)} width={W - PAD.l - PAD.r} height={yAt(-100) - yAt(-35)} fill="#7f1d1d" opacity="0.25" />
+      {/* Zero line */}
+      <line x1={PAD.l} y1={yAt(0)} x2={W - PAD.r} y2={yAt(0)} stroke="#64748b" strokeDasharray="3 3" strokeWidth="0.6" />
+      {/* Y-axis labels */}
+      {[100, 35, 0, -35, -100].map((s) => (
+        <text key={s} x={PAD.l - 4} y={yAt(s) + 3} textAnchor="end" fill="#64748b"
+              style={{ fontSize: '9px', fontFamily: 'monospace' }}>{s > 0 ? `+${s}` : s}</text>
+      ))}
+      {/* Line */}
+      <path d={path} stroke="#60a5fa" strokeWidth="1.6" fill="none" />
+      {/* Last point */}
+      {last.score != null && last.minute != null && (
+        <>
+          <circle cx={xAt(last.minute)} cy={yAt(last.score)} r="3" fill="#60a5fa" />
+          <text x={xAt(last.minute)} y={yAt(last.score) - 7} textAnchor="middle"
+                fill="#60a5fa" style={{ fontSize: '10px', fontFamily: 'monospace', fontWeight: 700 }}>
+            {last.score > 0 ? `+${last.score}` : last.score}
+          </text>
+        </>
+      )}
+    </svg>
+  );
+}
+
+function MiniBars({ components }) {
+  // Seven thin bars, one per component. Positive = right, negative = left,
+  // grey if skipped. Together they form a visual "fingerprint" of what's driving the score.
+  return (
+    <div className="flex items-center gap-0.5 h-3 mt-1">
+      {components.map((c) => {
+        const v = c.value;
+        const bg = v == null ? 'bg-surface-3/50'
+          : v > 0 ? 'bg-emerald-500/70'
+          : v < 0 ? 'bg-red-500/70' : 'bg-gray-500/40';
+        const title = `${COMPONENT_LABELS[c.name] || c.name}: ${
+          v == null ? (c.reason || 'skipped') : (v > 0 ? '+' : '') + v.toFixed(2)
+        } (weight ${c.weight.toFixed(2)})`;
+        return (
+          <div
+            key={c.name}
+            className={`flex-1 ${bg} rounded-sm`}
+            title={title}
+            style={{ height: v == null ? '100%' : `${Math.max(20, Math.abs(v) * 100)}%` }}
+          />
+        );
+      })}
+    </div>
+  );
+}
+
+// Defined at module scope so React does NOT recreate the component on every
+// HelpDrawer render — prior inner-function definition was causing the whole
+// section tree to remount, which reset the scroll position of the drawer body
+// every time the user expanded another section.
+function HelpSection({ open, onToggle, title, children }) {
+  return (
+    <div className="border border-surface-3 rounded-md overflow-hidden">
+      <button onClick={onToggle}
+              className={`w-full flex items-center justify-between px-3 py-2 text-sm font-semibold transition-colors ${
+                open ? 'bg-brand-500/15 text-brand-200 border-b border-surface-3'
+                     : 'bg-surface-2 hover:bg-surface-3 text-gray-200'}`}>
+        <span>{title}</span>
+        {open ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+      </button>
+      {open && <div className="px-4 py-3 text-xs text-gray-300 leading-relaxed">{children}</div>}
     </div>
   );
 }
@@ -513,15 +1035,10 @@ function HelpDrawer({ open, onClose }) {
     what: true, read: false, components: false, how: false, notes: false, limits: false,
   });
   const toggle = (k) => setExpanded((o) => ({ ...o, [k]: !o[k] }));
-  const Section = ({ k, title, children }) => (
-    <div className="border border-surface-3 rounded-md overflow-hidden">
-      <button onClick={() => toggle(k)}
-              className="w-full flex items-center justify-between px-3 py-2 bg-surface-2 hover:bg-surface-3 text-sm font-semibold text-gray-200 transition-colors">
-        <span>{title}</span>
-        {expanded[k] ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
-      </button>
-      {expanded[k] && <div className="px-4 py-3 text-xs text-gray-300 leading-relaxed">{children}</div>}
-    </div>
+  const S = (k, title, children) => (
+    <HelpSection key={k} open={!!expanded[k]} onToggle={() => toggle(k)} title={title}>
+      {children}
+    </HelpSection>
   );
   const COMPS = [
     { k: 'delivery_surge', w: 0.20, title: 'Delivery surge',
@@ -579,63 +1096,69 @@ function HelpDrawer({ open, onClose }) {
           </button>
         </div>
         {/* Scrollable body */}
-        <div className="flex-1 overflow-y-auto px-5 py-4 space-y-2">
-          <Section k="what" title="What this scorer is (and what it is NOT)">
-            <p className="mb-2"><strong>What it is:</strong> a single number per stock, from −100 to +100, that summarises seven independent signals of buying / selling pressure. The method is the same as the OI Lab's bias score — bounded, signed, weighted, averaged over whatever data is available.</p>
-            <p className="mb-2"><strong>What it is NOT:</strong> a buy / sell signal. Treat it as a <em>weather report</em>. A +40 says "the setup is strongly bullish right now across delivery, volume, trend, alpha, range and the book" — not "the stock will close up tomorrow."</p>
-            <p className="mb-0"><strong>Isolation:</strong> this module reads broker quotes and institutional data that the app already fetches, and writes only its own tables. Nothing in OI Lab, Scalper, Auto Trade, Gap+Score+ORB or any other strategy is affected.</p>
-          </Section>
-          <Section k="read" title="How to read the score & label">
-            <div className="grid grid-cols-5 gap-1 mb-2 text-center text-[10px] font-bold text-white">
-              <div className="py-1.5 rounded bg-red-800/70">Strong<br/>Bearish<br/>≤ −35</div>
-              <div className="py-1.5 rounded bg-amber-800/70">Bearish<br/>−35 … −12</div>
-              <div className="py-1.5 rounded bg-gray-700">Neutral<br/>−12 … +12</div>
-              <div className="py-1.5 rounded bg-emerald-800/70">Bullish<br/>+12 … +35</div>
-              <div className="py-1.5 rounded bg-emerald-900/80">Strong<br/>Bullish<br/>≥ +35</div>
-            </div>
-            <p>Thresholds match the OI Lab bias score, so one mental model covers both scorers. A score only exists when at least one component had data; if everything was missing, you'll see "Unavailable" instead of a number — never a false zero.</p>
-          </Section>
-          <Section k="components" title="The seven components">
-            <div className="space-y-1.5">
-              {COMPS.map((c) => (
-                <details key={c.k} className="bg-surface-2 border border-surface-3 rounded px-3 py-2">
-                  <summary className="cursor-pointer flex items-center justify-between text-gray-200">
-                    <span><strong>{c.title}</strong></span>
-                    <span className="text-[10px] text-gray-500">weight {c.w.toFixed(2)}</span>
-                  </summary>
-                  <p className="mt-2 text-gray-400 text-[12px]">{c.body}</p>
-                </details>
-              ))}
-            </div>
-            <p className="mt-3 text-[11px] text-gray-500">
-              Components whose inputs are missing (no 20-day history yet, delivery not fetched, market closed → no book)
-              <em> skip cleanly</em>. The score is then averaged over the present weights only — never zero-filled.
-            </p>
-          </Section>
-          <Section k="how" title="How to use it in a trade decision">
+        <div className="flex-1 overflow-y-auto px-5 py-4 space-y-2" style={{ overscrollBehavior: 'contain' }}>
+          {S('what', 'What this scorer is (and what it is NOT)', (
+            <>
+              <p className="mb-2"><strong>What it is:</strong> a single number per stock, from −100 to +100, that summarises seven independent signals of buying / selling pressure. The method is the same as the OI Lab's bias score — bounded, signed, weighted, averaged over whatever data is available.</p>
+              <p className="mb-2"><strong>What it is NOT:</strong> a buy / sell signal. Treat it as a <em>weather report</em>. A +40 says "the setup is strongly bullish right now across delivery, volume, trend, alpha, range and the book" — not "the stock will close up tomorrow."</p>
+              <p className="mb-0"><strong>Isolation:</strong> this module reads broker quotes and institutional data that the app already fetches, and writes only its own tables. Nothing in OI Lab, Scalper, Auto Trade, Gap+Score+ORB or any other strategy is affected.</p>
+            </>
+          ))}
+          {S('read', 'How to read the score & label', (
+            <>
+              <div className="grid grid-cols-5 gap-1 mb-2 text-center text-[10px] font-bold text-white">
+                <div className="py-1.5 rounded bg-red-800/70">Strong<br/>Bearish<br/>≤ −35</div>
+                <div className="py-1.5 rounded bg-amber-800/70">Bearish<br/>−35 … −12</div>
+                <div className="py-1.5 rounded bg-gray-700">Neutral<br/>−12 … +12</div>
+                <div className="py-1.5 rounded bg-emerald-800/70">Bullish<br/>+12 … +35</div>
+                <div className="py-1.5 rounded bg-emerald-900/80">Strong<br/>Bullish<br/>≥ +35</div>
+              </div>
+              <p>Thresholds match the OI Lab bias score, so one mental model covers both scorers. A score only exists when at least one component had data; if everything was missing, you'll see "Unavailable" instead of a number — never a false zero.</p>
+            </>
+          ))}
+          {S('components', 'The seven components', (
+            <>
+              <div className="space-y-1.5">
+                {COMPS.map((c) => (
+                  <details key={c.k} className="bg-surface-2 border border-surface-3 rounded px-3 py-2">
+                    <summary className="cursor-pointer flex items-center justify-between text-gray-200">
+                      <span><strong>{c.title}</strong></span>
+                      <span className="text-[10px] text-gray-500">weight {c.w.toFixed(2)}</span>
+                    </summary>
+                    <p className="mt-2 text-gray-400 text-[12px]">{c.body}</p>
+                  </details>
+                ))}
+              </div>
+              <p className="mt-3 text-[11px] text-gray-500">
+                Components whose inputs are missing (no 20-day history yet, delivery not fetched, market closed → no book)
+                <em> skip cleanly</em>. The score is then averaged over the present weights only — never zero-filled.
+              </p>
+            </>
+          ))}
+          {S('how', 'How to use it in a trade decision', (
             <ol className="list-decimal ml-4 space-y-1.5">
               <li><strong>Rank:</strong> sort your watchlist by score. The top 3 names are where pressure is most aligned bullish right now; investigate those first with your own chart + levels.</li>
               <li><strong>Filter:</strong> only take your usual bullish setups on names with score ≥ +12; only shorts on ≤ −12. The score becomes a regime filter.</li>
               <li><strong>Spot divergence:</strong> a score climbing all day on a name that hasn't moved yet is unusual. Falling score on a stock still going up is a warning.</li>
               <li><strong>Click "Why?"</strong> on any row to see the component breakdown. The bar chart shows which signal is pushing the number which way.</li>
             </ol>
-          </Section>
-          <Section k="notes" title="When scores appear (market hours, weekends, holidays)">
+          ))}
+          {S('notes', 'When scores appear (market hours, weekends, holidays)', (
             <ul className="list-disc ml-4 space-y-1.5">
               <li><strong>Market hours (9:15–15:30 IST, Mon–Fri):</strong> the engine ticks every 60 s (or your chosen cadence). Scores update live.</li>
               <li><strong>After close, same day:</strong> the engine ticks every 15 min so delivery data (NSE publishes bhavcopy in the evening) and last-known prices flow into a fresh EOD score.</li>
               <li><strong>Weekends / market holidays:</strong> no fresh data; the board shows the most recent score for each symbol, stamped <span className="font-mono text-amber-300">as of &lt;date&gt;</span> so freshness is always clear.</li>
               <li><strong>Order-book imbalance</strong> is the only live-hours-only component. Outside market hours it is skipped and the score reweights over the remaining six.</li>
             </ul>
-          </Section>
-          <Section k="limits" title="Limits & honest caveats">
+          ))}
+          {S('limits', 'Limits & honest caveats', (
             <ul className="list-disc ml-4 space-y-1.5">
               <li><strong>Needs 20 trading days of history</strong> per symbol before the EMA / rvol / beta components produce a value. Fresh additions may show "no data" on several components for the first week.</li>
               <li><strong>Delivery data lags:</strong> NSE publishes the bhavcopy after close, so delivery-based figures firm up only in the evening.</li>
               <li><strong>Institutional lists are quarterly</strong> in cadence — this component is a slow bias, not a fast signal.</li>
               <li><strong>The score is not predictive on its own.</strong> Pair with your own setup, levels, and risk management. Never size a trade purely from the number.</li>
             </ul>
-          </Section>
+          ))}
         </div>
         {/* Drawer footer */}
         <div className="px-5 py-3 border-t border-surface-3 flex items-center justify-between text-[11px] text-gray-500">
