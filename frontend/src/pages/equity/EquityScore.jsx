@@ -684,12 +684,6 @@ function ScoreCard({ row, expanded, onToggle }) {
                   <EyeOff className="w-2.5 h-2.5" /> PAUSED
                 </span>
               )}
-              {row.stale && row.trading_date && (
-                <span className="text-[9.5px] px-1.5 py-px rounded border bg-amber-500/10 border-amber-500/40 text-amber-300"
-                      title={`Score is from ${row.trading_date}. Updates on the next trading session.`}>
-                  as of {row.trading_date}
-                </span>
-              )}
             </div>
             {row.display_name && <div className="text-[11px] text-gray-500 truncate">{row.display_name}</div>}
           </div>
