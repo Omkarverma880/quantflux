@@ -39,7 +39,102 @@ DEFAULT_CONFIG = {
     "cadence_s": 60,                # refresh every 60 seconds during market hours
     "after_close_cadence_s": 900,   # one tick every 15 minutes after close so delivery updates land
     "live_hours_only": False,       # allow EOD / weekend ticks (slow) so the dashboard is never blank
+    "watchlist_locked": False,      # when True, Add/Remove/Toggle on the watchlist is refused
+    "watchlist_lock_pin_hash": "",  # SHA-256 of the user's PIN, set when they first lock
 }
+
+
+# ── watchlist lock (PIN-protected, server-side enforced) ─────────────
+import hashlib as _hashlib
+
+_PIN_SALT = "quantflux-equity-score-v1"
+
+
+def _hash_pin(pin: str) -> str:
+    """Hash the PIN with a static salt. A 4-digit PIN doesn't benefit much from
+    bcrypt — the search space is only 10,000 — but hashing still prevents the PIN
+    from being readable by anyone who can see the raw config row."""
+    return _hashlib.sha256(f"{_PIN_SALT}:{pin}".encode("utf-8")).hexdigest()
+
+
+class WatchlistLocked(Exception):
+    """Raised by mutation helpers when the watchlist is PIN-locked."""
+    pass
+
+
+def _ensure_unlocked(cfg: dict) -> None:
+    if cfg.get("watchlist_locked"):
+        raise WatchlistLocked(
+            "Watchlist is locked. Unlock with your PIN before making changes.")
+
+
+def lock_watchlist(db, user_id: int, pin: str) -> dict:
+    """Set lock = True. First call also stores the PIN hash; subsequent calls
+    verify that the same PIN was given, so a lock cannot be installed with a
+    PIN that differs from the one already set."""
+    pin = (pin or "").strip()
+    if not pin or len(pin) < 3:
+        raise ValueError("PIN must be at least 3 characters")
+    cur = config_get(db, user_id)
+    existing_hash = cur.get("watchlist_lock_pin_hash") or ""
+    new_hash = _hash_pin(pin)
+    # If a PIN was set before, the caller must use the same PIN to re-lock.
+    if existing_hash and existing_hash != new_hash:
+        raise ValueError("PIN does not match the one previously set. "
+                         "Unlock with your old PIN and use change-pin to set a new one.")
+    cur["watchlist_locked"] = True
+    cur["watchlist_lock_pin_hash"] = new_hash
+    row = (db.query(StrategyConfig)
+             .filter(StrategyConfig.user_id == user_id,
+                     StrategyConfig.strategy_name == CONFIG_NAME).first())
+    if row is None:
+        db.add(StrategyConfig(user_id=user_id, strategy_name=CONFIG_NAME, config=cur))
+    else:
+        row.config = cur
+    db.commit()
+    return _config_public(cur)
+
+
+def unlock_watchlist(db, user_id: int, pin: str) -> dict:
+    cur = config_get(db, user_id)
+    if not cur.get("watchlist_locked"):
+        return _config_public(cur)
+    stored_hash = cur.get("watchlist_lock_pin_hash") or ""
+    if not stored_hash or stored_hash != _hash_pin(pin or ""):
+        raise ValueError("Wrong PIN")
+    cur["watchlist_locked"] = False
+    row = (db.query(StrategyConfig)
+             .filter(StrategyConfig.user_id == user_id,
+                     StrategyConfig.strategy_name == CONFIG_NAME).first())
+    if row is not None:
+        row.config = cur
+        db.commit()
+    return _config_public(cur)
+
+
+def change_lock_pin(db, user_id: int, old_pin: str, new_pin: str) -> dict:
+    new_pin = (new_pin or "").strip()
+    if len(new_pin) < 3:
+        raise ValueError("New PIN must be at least 3 characters")
+    cur = config_get(db, user_id)
+    stored_hash = cur.get("watchlist_lock_pin_hash") or ""
+    if stored_hash and stored_hash != _hash_pin(old_pin or ""):
+        raise ValueError("Old PIN is wrong")
+    cur["watchlist_lock_pin_hash"] = _hash_pin(new_pin)
+    row = (db.query(StrategyConfig)
+             .filter(StrategyConfig.user_id == user_id,
+                     StrategyConfig.strategy_name == CONFIG_NAME).first())
+    if row is not None:
+        row.config = cur
+        db.commit()
+    return _config_public(cur)
+
+
+def _config_public(cfg: dict) -> dict:
+    """Strip the PIN hash from any config dict handed to the UI."""
+    out = {k: v for k, v in cfg.items() if k != "watchlist_lock_pin_hash"}
+    out["has_lock_pin"] = bool(cfg.get("watchlist_lock_pin_hash"))
+    return out
 
 
 # ── IST helpers ──────────────────────────────────────────────────────
@@ -108,6 +203,7 @@ def watchlist_get(db, user_id: int) -> list[dict]:
 
 def watchlist_add(db, user_id: int, symbol: str, exchange: str = "NSE",
                   display_name: Optional[str] = None) -> dict:
+    _ensure_unlocked(config_get(db, user_id))
     sym = (symbol or "").strip().upper()
     if not sym:
         raise ValueError("Symbol is required")
@@ -134,6 +230,7 @@ def watchlist_add(db, user_id: int, symbol: str, exchange: str = "NSE",
 
 
 def watchlist_remove(db, user_id: int, entry_id: int) -> bool:
+    _ensure_unlocked(config_get(db, user_id))
     row = (db.query(EquityScoreWatchlist)
              .filter(EquityScoreWatchlist.id == entry_id,
                      EquityScoreWatchlist.user_id == user_id).first())
@@ -145,6 +242,7 @@ def watchlist_remove(db, user_id: int, entry_id: int) -> bool:
 
 
 def watchlist_toggle(db, user_id: int, entry_id: int, enabled: bool) -> Optional[dict]:
+    _ensure_unlocked(config_get(db, user_id))
     row = (db.query(EquityScoreWatchlist)
              .filter(EquityScoreWatchlist.id == entry_id,
                      EquityScoreWatchlist.user_id == user_id).first())
@@ -241,6 +339,94 @@ def tape_clear(db, user_id: int, symbol: Optional[str] = None,
     n = q.delete(synchronize_session=False)
     db.commit()
     return int(n or 0)
+
+
+def tape_series(db, user_id: int, symbol: str,
+                date_from: Optional[date] = None,
+                date_to: Optional[date] = None,
+                timeframe_min: int = 1) -> dict:
+    """Downsampled score series for a symbol over a date range.
+
+    ``timeframe_min`` 1 returns every tick; anything bigger buckets by that many
+    minutes using the LAST tick in each bucket (same convention as OI Lab bias
+    tape). Used by the Tape viewer's chart.
+    """
+    tf = max(1, min(int(timeframe_min or 1), 60))
+    q = (db.query(EquityScoreTick)
+           .filter(EquityScoreTick.user_id == user_id,
+                   EquityScoreTick.symbol == symbol.upper()))
+    if date_from:
+        q = q.filter(EquityScoreTick.trading_date >= date_from)
+    if date_to:
+        q = q.filter(EquityScoreTick.trading_date <= date_to)
+    rows = q.order_by(EquityScoreTick.trading_date.asc(),
+                      EquityScoreTick.minute.asc()).all()
+    if tf == 1:
+        bars = [_row_to_dict(r) for r in rows]
+    else:
+        # bucket by (trading_date, minute // tf * tf) — keep the LAST tick's values
+        buckets: dict[tuple, EquityScoreTick] = {}
+        for r in rows:
+            key = (r.trading_date, (r.minute // tf) * tf)
+            buckets[key] = r
+        bars = [_row_to_dict(v) for _, v in sorted(buckets.items())]
+    return {"status": "ok", "symbol": symbol.upper(),
+            "timeframe_min": tf,
+            "date_from": date_from.isoformat() if date_from else None,
+            "date_to": date_to.isoformat() if date_to else None,
+            "bars": bars, "count": len(bars)}
+
+
+def tape_export_csv(db, user_id: int, symbol: Optional[str] = None,
+                    date_from: Optional[date] = None,
+                    date_to: Optional[date] = None) -> str:
+    """Return the tape as a CSV string. ``symbol=None`` exports every symbol."""
+    import csv
+    import io
+    q = db.query(EquityScoreTick).filter(EquityScoreTick.user_id == user_id)
+    if symbol:
+        q = q.filter(EquityScoreTick.symbol == symbol.upper())
+    if date_from:
+        q = q.filter(EquityScoreTick.trading_date >= date_from)
+    if date_to:
+        q = q.filter(EquityScoreTick.trading_date <= date_to)
+    rows = q.order_by(EquityScoreTick.trading_date.asc(),
+                      EquityScoreTick.symbol.asc(),
+                      EquityScoreTick.minute.asc()).all()
+    buf = io.StringIO()
+    fieldnames = ["date", "time", "symbol", "exchange", "score", "label",
+                  "last_price", "day_change_pct",
+                  "delivery_surge", "institutional_footprint", "rvol",
+                  "trend_stack", "alpha_vs_nifty", "range_position",
+                  "orderbook_imbalance"]
+    w = csv.DictWriter(buf, fieldnames=fieldnames)
+    w.writeheader()
+    for r in rows:
+        comp_by_name = {c.get("name"): c for c in (r.components or [])
+                        if isinstance(c, dict)}
+        def _cv(name):
+            c = comp_by_name.get(name)
+            if not c or c.get("skipped"):
+                return ""
+            v = c.get("value")
+            return "" if v is None else f"{v:.4f}"
+        w.writerow({
+            "date": r.trading_date.isoformat() if r.trading_date else "",
+            "time": f"{(r.minute or 0)//60:02d}:{(r.minute or 0)%60:02d}",
+            "symbol": r.symbol, "exchange": r.exchange,
+            "score": "" if r.score is None else f"{r.score:.2f}",
+            "label": r.label or "",
+            "last_price": "" if r.last_price is None else f"{r.last_price:.2f}",
+            "day_change_pct": "" if r.day_change_pct is None else f"{r.day_change_pct:.2f}",
+            "delivery_surge": _cv("delivery_surge"),
+            "institutional_footprint": _cv("institutional_footprint"),
+            "rvol": _cv("rvol"),
+            "trend_stack": _cv("trend_stack"),
+            "alpha_vs_nifty": _cv("alpha_vs_nifty"),
+            "range_position": _cv("range_position"),
+            "orderbook_imbalance": _cv("orderbook_imbalance"),
+        })
+    return buf.getvalue()
 
 
 def tape_stats(db, user_id: int) -> dict:

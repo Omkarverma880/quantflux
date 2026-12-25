@@ -9,6 +9,7 @@ from datetime import date
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import Response
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
@@ -55,7 +56,7 @@ async def meta(user_id: int = Depends(login_required), db: Session = Depends(get
     from research.equity_score.components import COMPONENTS
     return {
         "status": "ok",
-        "config": SV.config_get(db, user_id),
+        "config": SV._config_public(SV.config_get(db, user_id)),
         "components": [{"name": n, "weight": w} for n, _, w in COMPONENTS],
         "labels": [
             {"name": "Strong Bullish", "min":  35, "max":  101},
@@ -83,6 +84,8 @@ async def watchlist_add(payload: WatchAddPayload,
         row = SV.watchlist_add(db, user_id, payload.symbol,
                                exchange=payload.exchange or "NSE",
                                display_name=payload.display_name)
+    except SV.WatchlistLocked as exc:
+        raise HTTPException(status_code=423, detail=str(exc))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     # Kick a tick so the freshly-added symbol gets scored right away — the user
@@ -100,7 +103,10 @@ async def watchlist_add(payload: WatchAddPayload,
 async def watchlist_delete(entry_id: int,
                            user_id: int = Depends(login_required),
                            db: Session = Depends(get_db)):
-    ok = SV.watchlist_remove(db, user_id, entry_id)
+    try:
+        ok = SV.watchlist_remove(db, user_id, entry_id)
+    except SV.WatchlistLocked as exc:
+        raise HTTPException(status_code=423, detail=str(exc))
     if not ok:
         raise HTTPException(status_code=404, detail="Watchlist entry not found")
     return {"status": "ok"}
@@ -110,17 +116,63 @@ async def watchlist_delete(entry_id: int,
 async def watchlist_toggle(entry_id: int, payload: WatchTogglePayload,
                            user_id: int = Depends(login_required),
                            db: Session = Depends(get_db)):
-    row = SV.watchlist_toggle(db, user_id, entry_id, payload.enabled)
+    try:
+        row = SV.watchlist_toggle(db, user_id, entry_id, payload.enabled)
+    except SV.WatchlistLocked as exc:
+        raise HTTPException(status_code=423, detail=str(exc))
     if row is None:
         raise HTTPException(status_code=404, detail="Watchlist entry not found")
     return {"status": "ok", "row": row}
+
+
+# ── watchlist lock (PIN-protected) ────────────────────────────────────
+class LockPayload(BaseModel):
+    pin: str
+
+
+class ChangePinPayload(BaseModel):
+    old_pin: str
+    new_pin: str
+
+
+@router.post("/watchlist/lock")
+async def watchlist_lock(payload: LockPayload,
+                         user_id: int = Depends(login_required),
+                         db: Session = Depends(get_db)):
+    try:
+        cfg = SV.lock_watchlist(db, user_id, payload.pin)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"status": "ok", "config": cfg}
+
+
+@router.post("/watchlist/unlock")
+async def watchlist_unlock(payload: LockPayload,
+                           user_id: int = Depends(login_required),
+                           db: Session = Depends(get_db)):
+    try:
+        cfg = SV.unlock_watchlist(db, user_id, payload.pin)
+    except ValueError as exc:
+        raise HTTPException(status_code=401, detail=str(exc))
+    return {"status": "ok", "config": cfg}
+
+
+@router.post("/watchlist/change-pin")
+async def watchlist_change_pin(payload: ChangePinPayload,
+                               user_id: int = Depends(login_required),
+                               db: Session = Depends(get_db)):
+    try:
+        cfg = SV.change_lock_pin(db, user_id, payload.old_pin, payload.new_pin)
+    except ValueError as exc:
+        raise HTTPException(status_code=401, detail=str(exc))
+    return {"status": "ok", "config": cfg}
 
 
 # ── config ───────────────────────────────────────────────────────────
 @router.get("/config")
 async def config_get(user_id: int = Depends(login_required),
                      db: Session = Depends(get_db)):
-    return {"status": "ok", "config": SV.config_get(db, user_id)}
+    return {"status": "ok", "config": SV._config_public(SV.config_get(db, user_id))}
 
 
 @router.post("/config")
@@ -128,7 +180,7 @@ async def config_save(payload: ConfigPayload,
                       user_id: int = Depends(login_required),
                       db: Session = Depends(get_db)):
     cfg = SV.config_save(db, user_id, payload.model_dump(exclude_none=True))
-    return {"status": "ok", "config": cfg}
+    return {"status": "ok", "config": SV._config_public(cfg)}
 
 
 # ── reads ────────────────────────────────────────────────────────────
@@ -173,6 +225,47 @@ async def tape_dates(symbol: Optional[str] = None,
                      user_id: int = Depends(login_required),
                      db: Session = Depends(get_db)):
     return {"status": "ok", "dates": SV.tape_dates(db, user_id, symbol=symbol)}
+
+
+def _parse_day(s: Optional[str], name: str):
+    if not s:
+        return None
+    try:
+        return date.fromisoformat(s)
+    except ValueError:
+        raise HTTPException(status_code=400, detail=f"{name} must be YYYY-MM-DD")
+
+
+@router.get("/tape/series")
+async def tape_series(symbol: str,
+                      date_from: Optional[str] = None,
+                      date_to: Optional[str] = None,
+                      timeframe_min: int = 1,
+                      user_id: int = Depends(login_required),
+                      db: Session = Depends(get_db)):
+    return SV.tape_series(db, user_id, symbol,
+                          date_from=_parse_day(date_from, "date_from"),
+                          date_to=_parse_day(date_to, "date_to"),
+                          timeframe_min=timeframe_min)
+
+
+@router.get("/tape/export.csv")
+async def tape_export(symbol: Optional[str] = None,
+                      date_from: Optional[str] = None,
+                      date_to: Optional[str] = None,
+                      user_id: int = Depends(login_required),
+                      db: Session = Depends(get_db)):
+    csv_text = SV.tape_export_csv(
+        db, user_id, symbol=symbol,
+        date_from=_parse_day(date_from, "date_from"),
+        date_to=_parse_day(date_to, "date_to"))
+    fname_sym = (symbol or "all").upper()
+    fname_from = date_from or "start"
+    fname_to = date_to or "today"
+    fname = f"equity_xray_{fname_sym}_{fname_from}_to_{fname_to}.csv"
+    return Response(
+        content=csv_text, media_type="text/csv",
+        headers={"Content-Disposition": f'attachment; filename="{fname}"'})
 
 
 class TapeClearPayload(BaseModel):

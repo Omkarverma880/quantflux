@@ -884,6 +884,11 @@ export const api = {
   eqxTapeStats: () => request('/equity-score/tape/stats'),
   eqxTapeDates: (symbol) => request(`/equity-score/tape/dates${symbol ? `?symbol=${encodeURIComponent(symbol)}` : ''}`),
   eqxTapeClear: (body) => request('/equity-score/tape/clear', { method: 'POST', body: JSON.stringify(body || { confirm: true }) }),
+  eqxTapeSeries: (params) => request(`/equity-score/tape/series?${new URLSearchParams(params || {})}`),
+  eqxTapeExportUrl: (params) => `${BASE}/equity-score/tape/export.csv?${new URLSearchParams(params || {})}`,
+  eqxWatchLock: (pin) => request('/equity-score/watchlist/lock', { method: 'POST', body: JSON.stringify({ pin }) }),
+  eqxWatchUnlock: (pin) => request('/equity-score/watchlist/unlock', { method: 'POST', body: JSON.stringify({ pin }) }),
+  eqxWatchChangePin: (oldPin, newPin) => request('/equity-score/watchlist/change-pin', { method: 'POST', body: JSON.stringify({ old_pin: oldPin, new_pin: newPin }) }),
 
   // Settings
   getSettings: () => request('/settings/'),
