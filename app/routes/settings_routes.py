@@ -169,8 +169,10 @@ async def get_strategy_telegram(user_id: int = Depends(login_required)):
 async def save_strategy_telegram(payload: StrategyPrefsPayload,
                                  user_id: int = Depends(login_required)):
     from core import notify
-    partial = {k: v.model_dump(exclude_none=True)
-               for k, v in payload.model_dump(exclude_none=False).items()
-               if v is not None}
+    # Pydantic's model_dump recursively converts nested models to plain dicts, so
+    # exclude_none=True gives us exactly the strategies the frontend sent, each as
+    # a {enabled, bot} dict ready for save_strategy_prefs's merge logic.
+    partial = {k: v for k, v in payload.model_dump(exclude_none=True).items()
+               if isinstance(v, dict)}
     prefs = notify.save_strategy_prefs(partial)
     return {"status": "ok", "prefs": prefs}
