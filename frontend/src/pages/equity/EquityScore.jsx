@@ -285,9 +285,12 @@ export default function EquityScore() {
   };
 
   const sortedRows = useMemo(() => {
-    const copy = rows.slice();
+    // Paused (eye-off) symbols are intentionally dropped from the board — the
+    // backend keeps scoring them and writing to the bias tape, but the user has
+    // asked to hide them from view. Toggle eye-on in the watchlist panel to
+    // bring them back.
+    const copy = rows.filter((r) => r.enabled !== false);
     copy.sort((a, b) => {
-      // bullish → bearish, nulls last
       const av = a.score == null ? -999 : a.score;
       const bv = b.score == null ? -999 : b.score;
       return bv - av;
