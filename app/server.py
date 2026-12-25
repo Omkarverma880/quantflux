@@ -66,6 +66,7 @@ from app.routes.risk_routes import router as risk_router
 from app.routes.madhav_routes import router as madhav_router
 from app.routes.research_routes import router as research_router
 from app.routes.equity_score_routes import router as equity_score_router
+from app.routes.equity_autotrade_routes import router as equity_autotrade_router
 from core.logger import get_logger
 
 logger = get_logger("server")
@@ -369,6 +370,17 @@ def _run_strategies_for_user(uid: int):
             except Exception as exc:
                 print(f"[BG] Gap+Score+ORB error user {uid}: {exc}", flush=True)
 
+        # Equity Auto Trade: paper/live intraday cash-equity engine driven by Equity
+        # X-Ray scores. Rate-limited inside (20 s), paper-by-default, per-stock live
+        # toggle must be explicitly turned on. Isolated — reads equity_score ticks
+        # and writes to its own tables only.
+        if authenticated:
+            try:
+                from research.equity_autotrade.service import ENGINE as _equity_auto
+                _equity_auto.tick(db, uid, broker)
+            except Exception as exc:
+                print(f"[BG] Equity Auto Trade error user {uid}: {exc}", flush=True)
+
         # Equity X-Ray: per-stock bias score, 1-min cadence, live hours only.
         # Self-rate-limited (default 60 s). Reads broker quotes + institutional_flow
         # (read-only) + its own daily cache; writes only to its own tables. Does not
@@ -482,6 +494,7 @@ async def lifespan(app: FastAPI):
         from core.database import engine, Base
         from core import models  # noqa: F401 — registers all models
         from research.equity_score import models as _eq_score_models  # noqa: F401
+        from research.equity_autotrade import models as _eq_auto_models  # noqa: F401
         Base.metadata.create_all(bind=engine)
         print("[LIFESPAN] Database tables verified / created.", flush=True)
         # create_all never ALTERs an existing table, so columns added to a model
@@ -652,6 +665,7 @@ app.include_router(risk_router, prefix="/api/risk", tags=["RiskFence"])
 app.include_router(madhav_router, prefix="/api/madhav", tags=["Madhav"])
 app.include_router(research_router, prefix="/api/research", tags=["Research"])
 app.include_router(equity_score_router, prefix="/api/equity-score", tags=["Equity-Score"])
+app.include_router(equity_autotrade_router, prefix="/api/equity-autotrade", tags=["Equity-AutoTrade"])
 
 # ── Boot ID — changes every server restart → frontend forces re-login ──
 _BOOT_ID = uuid.uuid4().hex

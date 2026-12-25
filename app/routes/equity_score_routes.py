@@ -236,6 +236,13 @@ def _parse_day(s: Optional[str], name: str):
         raise HTTPException(status_code=400, detail=f"{name} must be YYYY-MM-DD")
 
 
+@router.get("/tape/session-stats")
+async def tape_session_stats(symbol: str, day: Optional[str] = None,
+                             user_id: int = Depends(login_required),
+                             db: Session = Depends(get_db)):
+    return SV.tape_session_stats(db, user_id, symbol, day=_parse_day(day, "day"))
+
+
 @router.get("/tape/series")
 async def tape_series(symbol: str,
                       date_from: Optional[str] = None,

@@ -78,6 +78,7 @@ export default function EquityScore() {
   const fastPollRef = useRef(null);         // short-lived aggressive poll after Add
   const [tapeOpen, setTapeOpen] = useState(false);
   const [pinPrompt, setPinPrompt] = useState(null);     // {mode:'lock'|'unlock', onSubmit}
+  const [activeTab, setActiveTab] = useState('board'); // 'board' | 'tape' | 'auto'
 
   const flash = (m) => { setMsg(m); setTimeout(() => setMsg(''), 2200); };
   const fail = (m) => { setErr(m); setTimeout(() => setErr(''), 4500); };
@@ -381,6 +382,30 @@ export default function EquityScore() {
         </div>
       )}
 
+      {/* ── tab bar ──────────────────────────────── */}
+      <div className="border-b border-surface-3 flex items-center gap-1 overflow-x-auto">
+        {[
+          ['board', 'Score Board', Activity],
+          ['tape',  'Bias Tape',   Database],
+          ['auto',  'Auto Trade',  PlayCircle],
+        ].map(([k, l, Ic]) => (
+          <button
+            key={k}
+            onClick={() => setActiveTab(k)}
+            className={`px-4 py-2 text-sm font-semibold flex items-center gap-2 border-b-2 transition-colors whitespace-nowrap ${
+              activeTab === k
+                ? 'border-brand-400 text-brand-300'
+                : 'border-transparent text-gray-500 hover:text-gray-300'}`}
+          >
+            <Ic className="w-4 h-4" /> {l}
+          </button>
+        ))}
+      </div>
+
+      {activeTab === 'tape' && <BiasTapeTab rows={rows} tradingDate={tradingDate} />}
+      {activeTab === 'auto' && <AutoTradeTab rows={rows} />}
+
+      {activeTab === 'board' && <>
       {/* ── summary stat strip ─────────────────────── */}
       <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
         <StatTile
@@ -618,6 +643,7 @@ export default function EquityScore() {
           </div>
         </div>
       </div>
+      </>}
     </div>
   );
 }
@@ -1398,6 +1424,572 @@ function TapeChart({ rows }) {
         </>
       )}
     </svg>
+  );
+}
+
+/* ─────────────────────── BIAS TAPE TAB (OI-Lab-style) ─────────────── */
+
+function BiasTapeTab({ rows, tradingDate }) {
+  const [sym, setSym] = useState(() => (rows[0]?.symbol || ''));
+  const [day, setDay] = useState(() => tradingDate || todayIso());
+  const [tf, setTf] = useState(5);
+  const [stats, setStats] = useState(null);
+  const [series, setSeries] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const [availableDates, setAvailableDates] = useState([]);
+
+  useEffect(() => { if (!sym && rows[0]) setSym(rows[0].symbol); }, [rows, sym]);
+
+  useEffect(() => {
+    if (!sym) return undefined;
+    api.eqxTapeDates(sym).then((r) => {
+      if (r.status === 'ok') {
+        setAvailableDates(r.dates || []);
+        if (r.dates?.length && !r.dates.includes(day)) setDay(r.dates[0]);
+      }
+    }).catch(() => {});
+    return undefined;
+  }, [sym]);  // eslint-disable-line
+
+  useEffect(() => {
+    if (!sym || !day) { setStats(null); setSeries(null); return undefined; }
+    setLoading(true);
+    Promise.all([
+      api.eqxTapeSessionStats(sym, day),
+      api.eqxTapeSeries({ symbol: sym, date_from: day, date_to: day, timeframe_min: tf }),
+    ]).then(([s, se]) => {
+      if (s.status === 'ok') setStats(s);
+      if (se.status === 'ok') setSeries(se);
+    }).catch(() => {}).finally(() => setLoading(false));
+    return undefined;
+  }, [sym, day, tf]);
+
+  const bars = series?.bars || [];
+  const st = stats?.stats;
+  const csvUrl = sym ? api.eqxTapeExportUrl({ symbol: sym, date_from: day, date_to: day }) : '#';
+
+  return (
+    <div className="space-y-4">
+      {/* Controls */}
+      <div className="card p-4">
+        <div className="flex items-center gap-2 mb-2">
+          <Database className="w-4 h-4 text-brand-400" />
+          <span className="font-semibold text-gray-100 text-sm">Bias Tape · export history</span>
+          <span className="text-[11px] text-gray-500 ml-1">raw per-minute score ticks for any symbol, any day you have on tape</span>
+        </div>
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-2 mt-2">
+          <div>
+            <label className="text-[10px] text-gray-500 uppercase tracking-wider">Symbol</label>
+            <select value={sym} onChange={(e) => setSym(e.target.value)}
+                    className="input-field !py-1.5 text-sm w-full mt-0.5">
+              {rows.length === 0 && <option value="">(watchlist is empty)</option>}
+              {rows.map((r) => (
+                <option key={r.symbol} value={r.symbol}>
+                  {r.symbol}{r.display_name ? ` · ${r.display_name}` : ''}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="text-[10px] text-gray-500 uppercase tracking-wider">Session</label>
+            <select value={day} onChange={(e) => setDay(e.target.value)}
+                    className="input-field !py-1.5 text-sm w-full mt-0.5">
+              {availableDates.length === 0 && <option value={day}>{day || '—'}</option>}
+              {availableDates.map((d) => <option key={d} value={d}>{d}</option>)}
+            </select>
+          </div>
+          <div>
+            <label className="text-[10px] text-gray-500 uppercase tracking-wider">Timeframe</label>
+            <div className="flex gap-1 mt-0.5">
+              {[1, 5, 15, 30, 60].map((t) => (
+                <button key={t} onClick={() => setTf(t)}
+                        className={`flex-1 text-[11px] py-1.5 rounded border ${
+                          tf === t
+                            ? 'bg-brand-500/15 border-brand-500/40 text-brand-200'
+                            : 'bg-surface-2 border-surface-3 text-gray-300 hover:bg-surface-3'}`}>
+                  {t}m
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="flex items-end gap-2">
+            <a href={csvUrl} target="_blank" rel="noopener noreferrer"
+               className="flex-1 text-center text-[11.5px] py-1.5 rounded border bg-brand-500/10 hover:bg-brand-500/20 border-brand-500/40 text-brand-200 flex items-center justify-center gap-1.5">
+              <Download className="w-3.5 h-3.5" /> CSV
+            </a>
+          </div>
+        </div>
+      </div>
+
+      {/* Stat cards */}
+      <div className="grid grid-cols-2 md:grid-cols-7 gap-2">
+        <BtStat label="Score now" value={st?.score_now} fmt="score" sub={st?.score_now_time} />
+        <BtStat label="Opened at" value={st?.opened_at} fmt="score" sub={st?.opened_at_time} />
+        <BtStat label="High"      value={st?.high}      fmt="score" sub={st?.high_time} />
+        <BtStat label="Low"       value={st?.low}       fmt="score" sub={st?.low_time} />
+        <BtStat label="Average"   value={st?.average}   fmt="score" />
+        <BtStat label="Sign flips" value={st?.flips}    fmt="int"
+                sub={st?.flips === 0 ? 'no crossings' : 'crossed zero'} />
+        <BtStat label="Price move" value={st?.price_move_pct} fmt="pct" />
+      </div>
+      <div className="text-[11px] text-gray-500">
+        {stats?.bars ? `${bars.length} bars at ${tf}m, from ${stats.bars} recorded minutes` : ''}
+        <span className="ml-2">The score is read from the Equity X-Ray tape, not recomputed here.</span>
+      </div>
+
+      {/* Chart */}
+      <div className="card p-3">
+        <div className="text-[11px] text-gray-400 mb-1">Score against price · <span className="font-mono text-gray-200">{sym}</span></div>
+        {loading ? (
+          <div className="h-56 flex items-center justify-center text-gray-500">
+            <Loader2 className="w-5 h-5 animate-spin mr-2" /> Loading…
+          </div>
+        ) : bars.length === 0 ? (
+          <div className="h-56 flex items-center justify-center text-sm text-gray-500 italic border border-dashed border-surface-3 rounded">
+            No tape for this symbol on this date.
+          </div>
+        ) : (
+          <TapeDualChart rows={bars} />
+        )}
+      </div>
+
+      {/* Raw table */}
+      <div className="card p-3">
+        <div className="text-[11px] text-gray-400 mb-2">Every bar · {bars.length} rows</div>
+        {bars.length > 0 && <TapeTable rows={bars} />}
+      </div>
+    </div>
+  );
+}
+
+function BtStat({ label, value, fmt, sub }) {
+  const display = value == null ? '—'
+    : fmt === 'score' ? (value > 0 ? `+${value}` : value)
+    : fmt === 'pct'   ? `${value > 0 ? '+' : ''}${value}%`
+    : fmt === 'int'   ? value
+    : value;
+  const tone = value == null ? 'text-gray-500'
+    : fmt === 'score' && value >=  12 ? 'text-emerald-300'
+    : fmt === 'score' && value <= -12 ? 'text-red-300'
+    : fmt === 'pct' && value > 0 ? 'text-emerald-300'
+    : fmt === 'pct' && value < 0 ? 'text-red-300'
+    : 'text-gray-200';
+  return (
+    <div className="bg-surface-1 border border-surface-3 rounded-lg px-3 py-2">
+      <div className="text-[10px] text-gray-500 uppercase tracking-wider">{label}</div>
+      <div className={`font-mono text-lg font-bold ${tone}`}>{display}</div>
+      {sub && <div className="text-[10px] text-gray-500 font-mono">{sub}</div>}
+    </div>
+  );
+}
+
+function TapeDualChart({ rows }) {
+  // Dual-axis chart: score (left, -100..+100) + price (right). Pure SVG.
+  const W = 940, H = 280, PAD = { l: 40, r: 44, t: 10, b: 24 };
+  const pts = rows.filter((r) => r.minute != null && r.score != null);
+  if (pts.length === 0) return null;
+  const minM = Math.min(...pts.map(p => p.minute));
+  const maxM = Math.max(...pts.map(p => p.minute));
+  const spanM = Math.max(1, maxM - minM);
+  const prices = pts.map(p => p.last_price).filter(p => p != null);
+  const priceMin = prices.length ? Math.min(...prices) * 0.998 : 0;
+  const priceMax = prices.length ? Math.max(...prices) * 1.002 : 1;
+  const priceSpan = Math.max(0.0001, priceMax - priceMin);
+  const xAt = (m) => PAD.l + ((m - minM) / spanM) * (W - PAD.l - PAD.r);
+  const yAtScore = (s) => PAD.t + ((100 - s) / 200) * (H - PAD.t - PAD.b);
+  const yAtPrice = (p) => PAD.t + ((priceMax - p) / priceSpan) * (H - PAD.t - PAD.b);
+  const scorePath = pts.map((r, i) => `${i ? 'L' : 'M'} ${xAt(r.minute).toFixed(1)} ${yAtScore(r.score).toFixed(1)}`).join(' ');
+  const pricePath = pts.filter(p => p.last_price != null)
+    .map((r, i) => `${i ? 'L' : 'M'} ${xAt(r.minute).toFixed(1)} ${yAtPrice(r.last_price).toFixed(1)}`).join(' ');
+  return (
+    <svg width="100%" height={H} viewBox={`0 0 ${W} ${H}`} className="bg-surface-2/50 rounded border border-surface-3">
+      {/* zero line + threshold tints */}
+      <rect x={PAD.l} y={yAtScore(100)} width={W-PAD.l-PAD.r} height={yAtScore(35)-yAtScore(100)} fill="#064e3b" opacity="0.2"/>
+      <rect x={PAD.l} y={yAtScore(-35)} width={W-PAD.l-PAD.r} height={yAtScore(-100)-yAtScore(-35)} fill="#7f1d1d" opacity="0.2"/>
+      <line x1={PAD.l} y1={yAtScore(0)} x2={W-PAD.r} y2={yAtScore(0)} stroke="#64748b" strokeDasharray="3 3" strokeWidth="0.6"/>
+      {/* Y-axis (left — score) */}
+      {[100, 50, 0, -50, -100].map(s => (
+        <text key={s} x={PAD.l-6} y={yAtScore(s)+3} textAnchor="end" fill="#64748b"
+              style={{fontSize:'9px',fontFamily:'monospace'}}>{s>0?`+${s}`:s}</text>
+      ))}
+      {/* Y-axis (right — price) */}
+      {[priceMax, (priceMax+priceMin)/2, priceMin].map((p, i) => (
+        <text key={i} x={W-PAD.r+4} y={yAtPrice(p)+3} textAnchor="start" fill="#64748b"
+              style={{fontSize:'9px',fontFamily:'monospace'}}>{p.toFixed(0)}</text>
+      ))}
+      {/* X-axis ticks (times, up to ~8 labels) */}
+      {Array.from({length: 8}).map((_, i) => {
+        const m = Math.round(minM + (spanM * i) / 7);
+        return (
+          <text key={i} x={xAt(m)} y={H-6} textAnchor="middle" fill="#64748b"
+                style={{fontSize:'9px',fontFamily:'monospace'}}>
+            {`${Math.floor(m/60).toString().padStart(2,'0')}:${(m%60).toString().padStart(2,'0')}`}
+          </text>
+        );
+      })}
+      {/* Price line (green) */}
+      <path d={pricePath} stroke="#34d399" strokeWidth="1.3" fill="none" opacity="0.8"/>
+      {/* Score line (blue) */}
+      <path d={scorePath} stroke="#60a5fa" strokeWidth="1.8" fill="none"/>
+      {/* Legend */}
+      <g transform={`translate(${W/2-80},${H-4})`}>
+        <circle cx="0" cy="-4" r="3" fill="#60a5fa"/>
+        <text x="7" y="-1" fill="#60a5fa" style={{fontSize:'10px'}}>Bias score</text>
+        <circle cx="90" cy="-4" r="3" fill="#34d399"/>
+        <text x="97" y="-1" fill="#34d399" style={{fontSize:'10px'}}>Price</text>
+      </g>
+    </svg>
+  );
+}
+
+
+/* ─────────────────────── AUTO TRADE TAB ───────────────────────────── */
+
+function AutoTradeTab({ rows }) {
+  const [cfg, setCfg] = useState(null);
+  const [prefs, setPrefs] = useState([]);
+  const [desk, setDesk] = useState(null);
+  const [ledger, setLedger] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [sub, setSub] = useState('desk'); // 'desk' | 'ledger' | 'config'
+  const [msg, setMsg] = useState('');
+  const [err, setErr] = useState('');
+
+  const flash = (m) => { setMsg(m); setTimeout(()=>setMsg(''), 2200); };
+  const fail  = (m) => { setErr(m); setTimeout(()=>setErr(''), 4500); };
+
+  const loadAll = useCallback(async () => {
+    try {
+      const [c, p, d, l] = await Promise.all([
+        api.eatConfigGet(), api.eatPrefs(), api.eatDesk(), api.eatLedger(),
+      ]);
+      if (c.status === 'ok') setCfg(c.config);
+      if (p.status === 'ok') setPrefs(p.rows || []);
+      if (d.status === 'ok') setDesk(d);
+      if (l.status === 'ok') setLedger(l);
+    } catch (e) { fail(e.message); }
+  }, []);
+  useEffect(() => { loadAll(); const t = setInterval(loadAll, 20000); return () => clearInterval(t); }, [loadAll]);
+
+  const saveCfg = async (patch) => {
+    try {
+      const r = await api.eatConfigSave(patch);
+      if (r.status === 'ok') { setCfg(r.config); flash('Saved'); }
+    } catch (e) { fail(e.message); }
+  };
+
+  const togglePref = async (sym, kind, next) => {
+    try {
+      const r = await api.eatPrefsSet({ symbol: sym, [`${kind}_enabled`]: next });
+      if (r.status === 'ok') {
+        setPrefs((p) => p.map((row) => row.symbol === sym ? { ...row, [`${kind}_enabled`]: next } : row));
+      }
+    } catch (e) { fail(e.message); }
+  };
+
+  const doSquareoff = async (id) => {
+    if (!confirm('Square off this position now?')) return;
+    try {
+      const r = await api.eatSquareoff(id);
+      if (r.status === 'ok') { flash('Squared off'); await loadAll(); }
+    } catch (e) { fail(e.message); }
+  };
+
+  const tickNow = async () => {
+    setBusy(true);
+    try { await api.eatTickNow(); await loadAll(); flash('Ticked'); }
+    catch (e) { fail(e.message); } finally { setBusy(false); }
+  };
+
+  return (
+    <div className="space-y-4">
+      {err && <div className="text-red-300 text-sm bg-red-500/10 border border-red-500/30 px-3 py-2 rounded">{err}</div>}
+      {msg && <div className="text-emerald-300 text-sm bg-emerald-500/10 border border-emerald-500/30 px-3 py-2 rounded">{msg}</div>}
+
+      {/* Mode strip */}
+      {cfg && (
+        <div className="card p-3 flex flex-wrap items-center gap-3">
+          <button onClick={() => saveCfg({ running: !cfg.running })}
+                  className={`flex items-center gap-2 px-3 py-1.5 rounded-md text-sm font-semibold border ${
+                    cfg.running ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40 hover:bg-emerald-500/25'
+                                : 'bg-gray-700 text-gray-300 border-surface-3 hover:bg-surface-3'}`}>
+            {cfg.running ? <PauseCircle className="w-4 h-4" /> : <PlayCircle className="w-4 h-4" />}
+            {cfg.running ? 'Engine running' : 'Engine paused'}
+          </button>
+          <div className="text-[11px] text-gray-500">
+            ₹{Number(cfg.capital_per_trade).toLocaleString('en-IN')} per trade · target +{cfg.target_pct}% · stop −{cfg.stop_pct}%
+            · entry ≥ {cfg.entry_score} · exit &lt; {cfg.exit_score} · EOD {`${Math.floor(cfg.squareoff_min/60).toString().padStart(2,'0')}:${(cfg.squareoff_min%60).toString().padStart(2,'0')}`}
+          </div>
+          <div className="flex-1" />
+          <button onClick={tickNow} disabled={busy}
+                  className="btn-secondary !py-1 !px-3 text-xs flex items-center gap-1.5">
+            {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin"/> : <RefreshCw className="w-3.5 h-3.5"/>} Tick now
+          </button>
+        </div>
+      )}
+
+      {/* Sub-tabs */}
+      <div className="flex gap-1 border-b border-surface-3">
+        {[['desk','Trade desk'],['ledger','Trade ledger'],['config','Config & per-stock toggles']].map(([k,l]) => (
+          <button key={k} onClick={() => setSub(k)}
+                  className={`px-3 py-1.5 text-xs font-semibold border-b-2 ${
+                    sub === k ? 'border-brand-400 text-brand-300' : 'border-transparent text-gray-500 hover:text-gray-300'}`}>
+            {l}
+          </button>
+        ))}
+      </div>
+
+      {sub === 'desk' && <AutoDesk desk={desk} onSquareoff={doSquareoff} />}
+      {sub === 'ledger' && <AutoLedger ledger={ledger} />}
+      {sub === 'config' && cfg && (
+        <AutoConfig cfg={cfg} prefs={prefs} rows={rows} onSaveCfg={saveCfg} onTogglePref={togglePref} />
+      )}
+    </div>
+  );
+}
+
+function AutoDesk({ desk, onSquareoff }) {
+  if (!desk) return <div className="text-gray-500 text-sm italic">Loading…</div>;
+  const pos = desk.positions || [];
+  if (pos.length === 0) {
+    return <div className="card p-8 text-center text-sm text-gray-500 italic">
+      No open positions. The engine will open one when a stock's score crosses the entry threshold.
+    </div>;
+  }
+  return (
+    <div className="card p-3 overflow-x-auto">
+      <table className="w-full text-xs font-mono min-w-[900px]">
+        <thead className="text-[10px] text-gray-500 uppercase tracking-wider border-b border-surface-3">
+          <tr>
+            <th className="text-left px-2 py-1.5">Symbol</th>
+            <th className="text-left px-2 py-1.5">Mode</th>
+            <th className="text-right px-2 py-1.5">Signal score</th>
+            <th className="text-right px-2 py-1.5">Entry</th>
+            <th className="text-right px-2 py-1.5">Qty</th>
+            <th className="text-right px-2 py-1.5">Target / Stop</th>
+            <th className="text-right px-2 py-1.5">LTP</th>
+            <th className="text-right px-2 py-1.5">Unrealised</th>
+            <th className="text-center px-2 py-1.5"></th>
+          </tr>
+        </thead>
+        <tbody>
+          {pos.map((p) => (
+            <tr key={p.id} className="border-b border-surface-3/60 hover:bg-surface-2/40">
+              <td className="px-2 py-1.5 text-gray-100 font-semibold">{p.symbol}</td>
+              <td className="px-2 py-1.5">
+                <span className={`text-[9.5px] px-1.5 py-px rounded border ${
+                  p.mode === 'live' ? 'bg-amber-500/15 text-amber-300 border-amber-500/40'
+                                    : 'bg-brand-500/10 text-brand-300 border-brand-500/30'}`}>
+                  {p.mode.toUpperCase()}
+                </span>
+              </td>
+              <td className="px-2 py-1.5 text-right text-emerald-400">+{p.signal_score}</td>
+              <td className="px-2 py-1.5 text-right text-gray-200">₹{p.entry_price?.toFixed(2)}</td>
+              <td className="px-2 py-1.5 text-right text-gray-300">{p.entry_qty}</td>
+              <td className="px-2 py-1.5 text-right text-gray-400 text-[10.5px]">
+                <span className="text-emerald-400">₹{p.target_price?.toFixed(2)}</span>
+                {' / '}
+                <span className="text-red-400">₹{p.stop_price?.toFixed(2)}</span>
+              </td>
+              <td className="px-2 py-1.5 text-right text-gray-200">
+                {p.ltp != null ? `₹${p.ltp.toFixed(2)}` : '—'}
+              </td>
+              <td className={`px-2 py-1.5 text-right font-semibold ${
+                (p.unrealised_gross ?? 0) > 0 ? 'text-emerald-400'
+                : (p.unrealised_gross ?? 0) < 0 ? 'text-red-400' : 'text-gray-400'}`}>
+                {p.unrealised_gross != null ? `₹${p.unrealised_gross.toFixed(0)} (${(p.unrealised_pct ?? 0) > 0 ? '+' : ''}${p.unrealised_pct?.toFixed(2)}%)` : '—'}
+              </td>
+              <td className="px-2 py-1.5 text-center">
+                <button onClick={() => onSquareoff(p.id)}
+                        className="text-[10.5px] text-red-300 hover:text-red-200 underline">
+                  square off
+                </button>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function AutoLedger({ ledger }) {
+  if (!ledger) return <div className="text-gray-500 text-sm italic">Loading…</div>;
+  const s = ledger.summary || {};
+  const rows = ledger.rows || [];
+  return (
+    <div className="space-y-3">
+      <div className="grid grid-cols-2 md:grid-cols-5 gap-2">
+        <BtStat label="Trades" value={s.count} fmt="int" />
+        <BtStat label="Wins" value={s.wins} fmt="int" />
+        <BtStat label="Losses" value={s.losses} fmt="int" />
+        <BtStat label="Net ₹" value={s.net_pnl} fmt="int" />
+        <BtStat label="Paper / Live" value={`${s.paper_count || 0} / ${s.live_count || 0}`} fmt="raw" />
+      </div>
+      <div className="card p-3 overflow-x-auto">
+        {rows.length === 0 ? (
+          <div className="text-center py-6 text-sm text-gray-500 italic">No closed trades yet.</div>
+        ) : (
+        <table className="w-full text-xs font-mono min-w-[1000px]">
+          <thead className="text-[10px] text-gray-500 uppercase tracking-wider border-b border-surface-3">
+            <tr>
+              <th className="text-left  px-2 py-1.5">Date</th>
+              <th className="text-left  px-2 py-1.5">Symbol</th>
+              <th className="text-left  px-2 py-1.5">Mode</th>
+              <th className="text-right px-2 py-1.5">Signal</th>
+              <th className="text-right px-2 py-1.5">Entry</th>
+              <th className="text-right px-2 py-1.5">Exit</th>
+              <th className="text-right px-2 py-1.5">Qty</th>
+              <th className="text-left  px-2 py-1.5">Reason</th>
+              <th className="text-right px-2 py-1.5">Gross</th>
+              <th className="text-right px-2 py-1.5">Charges</th>
+              <th className="text-right px-2 py-1.5">Net</th>
+              <th className="text-right px-2 py-1.5">%</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr key={r.id} className="border-b border-surface-3/60 hover:bg-surface-2/40">
+                <td className="px-2 py-1 text-gray-300">{r.signal_date}</td>
+                <td className="px-2 py-1 text-gray-100 font-semibold">{r.symbol}</td>
+                <td className="px-2 py-1">
+                  <span className={`text-[9.5px] px-1 py-px rounded border ${
+                    r.mode === 'live' ? 'bg-amber-500/15 text-amber-300 border-amber-500/40'
+                                      : 'bg-brand-500/10 text-brand-300 border-brand-500/30'}`}>
+                    {r.mode.toUpperCase()}
+                  </span>
+                </td>
+                <td className="px-2 py-1 text-right text-emerald-400">+{r.signal_score}</td>
+                <td className="px-2 py-1 text-right text-gray-200">₹{r.entry_price?.toFixed(2)}</td>
+                <td className="px-2 py-1 text-right text-gray-200">₹{r.exit_price?.toFixed(2)}</td>
+                <td className="px-2 py-1 text-right text-gray-400">{r.entry_qty}</td>
+                <td className="px-2 py-1 text-gray-400 text-[10.5px]">{r.exit_reason}</td>
+                <td className={`px-2 py-1 text-right ${(r.pnl_gross ?? 0) >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
+                  ₹{r.pnl_gross?.toFixed(0)}
+                </td>
+                <td className="px-2 py-1 text-right text-gray-500">₹{r.pnl_charges?.toFixed(0)}</td>
+                <td className={`px-2 py-1 text-right font-semibold ${(r.pnl_net ?? 0) >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
+                  ₹{r.pnl_net?.toFixed(0)}
+                </td>
+                <td className={`px-2 py-1 text-right ${(r.pnl_pct ?? 0) >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
+                  {(r.pnl_pct ?? 0) >= 0 ? '+' : ''}{r.pnl_pct?.toFixed(2)}%
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>)}
+      </div>
+    </div>
+  );
+}
+
+function AutoConfig({ cfg, prefs, rows, onSaveCfg, onTogglePref }) {
+  const [draft, setDraft] = useState(cfg);
+  useEffect(() => { setDraft(cfg); }, [cfg]);
+  const num = (k) => (
+    <input type="number" value={draft[k] ?? ''}
+           onChange={(e) => setDraft((d) => ({...d, [k]: e.target.value === '' ? null : Number(e.target.value)}))}
+           onBlur={() => onSaveCfg({ [k]: draft[k] })}
+           className="input-field !py-1 text-xs w-full font-mono" />
+  );
+  const timeMM = (k) => {
+    const v = draft[k] || 0;
+    const hh = Math.floor(v/60).toString().padStart(2,'0');
+    const mm = (v%60).toString().padStart(2,'0');
+    return (
+      <input type="time" value={`${hh}:${mm}`}
+             onChange={(e) => {
+               const [H,M] = e.target.value.split(':').map(Number);
+               const n = H*60 + M;
+               setDraft((d) => ({...d, [k]: n}));
+               onSaveCfg({ [k]: n });
+             }}
+             className="input-field !py-1 text-xs w-full font-mono" />
+    );
+  };
+  return (
+    <div className="grid lg:grid-cols-[360px_1fr] gap-4">
+      {/* Config */}
+      <div className="card p-4 space-y-3">
+        <div className="text-sm font-semibold text-gray-100">Engine configuration</div>
+        <div className="grid grid-cols-2 gap-2 text-xs text-gray-300">
+          <label className="col-span-2">Capital per trade (₹)<div className="mt-1">{num('capital_per_trade')}</div></label>
+          <label>Target %<div className="mt-1">{num('target_pct')}</div></label>
+          <label>Stop %<div className="mt-1">{num('stop_pct')}</div></label>
+          <label>Entry score ≥<div className="mt-1">{num('entry_score')}</div></label>
+          <label>Exit score &lt;<div className="mt-1">{num('exit_score')}</div></label>
+          <label>Max signal age (min)<div className="mt-1">{num('max_signal_age_min')}</div></label>
+          <label>Charges / trade (₹)<div className="mt-1">{num('charges_per_trade')}</div></label>
+          <label>Entry from<div className="mt-1">{timeMM('entry_from_min')}</div></label>
+          <label>Entry cutoff<div className="mt-1">{timeMM('entry_cutoff_min')}</div></label>
+          <label>EOD square-off<div className="mt-1">{timeMM('squareoff_min')}</div></label>
+          <label>Max open total<div className="mt-1">{num('max_open_total')}</div></label>
+        </div>
+        <p className="text-[10.5px] text-gray-500 leading-snug">
+          Saves automatically when a field loses focus. Changes apply to the next tick.
+        </p>
+      </div>
+
+      {/* Per-stock toggles */}
+      <div className="card p-4">
+        <div className="flex items-center justify-between mb-3">
+          <div>
+            <div className="text-sm font-semibold text-gray-100">Per-stock trading</div>
+            <div className="text-[11px] text-gray-500">Both OFF by default. Opt in explicitly per stock.</div>
+          </div>
+          <div className="text-[10.5px] text-gray-500">{prefs.filter(p=>p.paper_enabled).length} paper · {prefs.filter(p=>p.live_enabled).length} live</div>
+        </div>
+        {prefs.length === 0 ? (
+          <div className="text-xs text-gray-500 italic text-center py-6">Watchlist is empty.</div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs min-w-[520px]">
+              <thead className="text-[10px] text-gray-500 uppercase tracking-wider border-b border-surface-3">
+                <tr>
+                  <th className="text-left px-2 py-1.5">Symbol</th>
+                  <th className="text-center px-2 py-1.5">Paper</th>
+                  <th className="text-center px-2 py-1.5">Live</th>
+                  <th className="text-left px-2 py-1.5"></th>
+                </tr>
+              </thead>
+              <tbody>
+                {prefs.map((p) => (
+                  <tr key={p.symbol} className="border-b border-surface-3/60 hover:bg-surface-2/40">
+                    <td className="px-2 py-1.5">
+                      <div className="font-mono font-semibold text-gray-100">{p.symbol}</div>
+                      {p.display_name && <div className="text-[10px] text-gray-500">{p.display_name}</div>}
+                    </td>
+                    <td className="text-center px-2 py-1.5">
+                      <button onClick={() => onTogglePref(p.symbol, 'paper', !p.paper_enabled)}
+                              className={`text-[10.5px] px-2 py-0.5 rounded border ${
+                                p.paper_enabled
+                                  ? 'bg-brand-500/15 text-brand-300 border-brand-500/40'
+                                  : 'bg-surface-2 text-gray-500 border-surface-3 hover:bg-surface-3'}`}>
+                        {p.paper_enabled ? 'ON' : 'OFF'}
+                      </button>
+                    </td>
+                    <td className="text-center px-2 py-1.5">
+                      <button onClick={() => onTogglePref(p.symbol, 'live', !p.live_enabled)}
+                              className={`text-[10.5px] px-2 py-0.5 rounded border ${
+                                p.live_enabled
+                                  ? 'bg-amber-500/15 text-amber-300 border-amber-500/40'
+                                  : 'bg-surface-2 text-gray-500 border-surface-3 hover:bg-surface-3'}`}>
+                        {p.live_enabled ? 'ON' : 'OFF'}
+                      </button>
+                    </td>
+                    <td className="text-[10px] text-gray-500 px-2 py-1.5">
+                      {!p.paper_enabled && !p.live_enabled && 'no trading'}
+                      {p.paper_enabled && !p.live_enabled && 'paper trades only'}
+                      {p.live_enabled && 'LIVE orders enabled'}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    </div>
   );
 }
 

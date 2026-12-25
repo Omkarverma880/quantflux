@@ -889,6 +889,18 @@ export const api = {
   eqxWatchLock: (pin) => request('/equity-score/watchlist/lock', { method: 'POST', body: JSON.stringify({ pin }) }),
   eqxWatchUnlock: (pin) => request('/equity-score/watchlist/unlock', { method: 'POST', body: JSON.stringify({ pin }) }),
   eqxWatchChangePin: (oldPin, newPin) => request('/equity-score/watchlist/change-pin', { method: 'POST', body: JSON.stringify({ old_pin: oldPin, new_pin: newPin }) }),
+  eqxTapeSessionStats: (symbol, day) => request(`/equity-score/tape/session-stats?symbol=${encodeURIComponent(symbol)}${day ? `&day=${encodeURIComponent(day)}` : ''}`),
+
+  // Equity Auto Trade — paper/live cash intraday, driven by X-Ray scores
+  eatConfigGet: () => request('/equity-autotrade/config'),
+  eatConfigSave: (body) => request('/equity-autotrade/config', { method: 'POST', body: JSON.stringify(body || {}) }),
+  eatPrefs: () => request('/equity-autotrade/prefs'),
+  eatPrefsSet: (body) => request('/equity-autotrade/prefs', { method: 'POST', body: JSON.stringify(body || {}) }),
+  eatDesk: () => request('/equity-autotrade/desk'),
+  eatLedger: (params) => request(`/equity-autotrade/ledger${params ? `?${new URLSearchParams(params)}` : ''}`),
+  eatEvents: (id) => request(`/equity-autotrade/events/${id}`),
+  eatSquareoff: (id) => request(`/equity-autotrade/positions/${id}/squareoff`, { method: 'POST' }),
+  eatTickNow: () => request('/equity-autotrade/tick', { method: 'POST' }),
 
   // Settings
   getSettings: () => request('/settings/'),

@@ -345,6 +345,72 @@ def history(db, user_id: int, symbol: str, day: Optional[date] = None) -> dict:
             "rows": [_row_to_dict(r) for r in rows]}
 
 
+def tape_session_stats(db, user_id: int, symbol: str,
+                       day: Optional[date] = None) -> dict:
+    """Headline metrics for a single session's tape — powers the Bias Tape view.
+
+    score_now   last tick's score (end-of-session for past days, latest for today)
+    opened_at   first tick's score
+    high / low  per-session max / min
+    average     time-weighted mean of present scores
+    flips       count of zero-crossings (bullish ↔ bearish transitions)
+    price_move  (last_price - first_price) / first_price × 100
+    """
+    day = day or now_ist().date()
+    rows = (db.query(EquityScoreTick)
+              .filter(EquityScoreTick.user_id == user_id,
+                      EquityScoreTick.symbol == symbol.upper(),
+                      EquityScoreTick.trading_date == day)
+              .order_by(EquityScoreTick.minute.asc()).all())
+    if not rows:
+        return {"status": "ok", "symbol": symbol.upper(),
+                "trading_date": day.isoformat(),
+                "bars": 0, "stats": None}
+    scores = [r.score for r in rows if r.score is not None]
+    prices = [r.last_price for r in rows if r.last_price is not None]
+    opened = next((r for r in rows if r.score is not None), None)
+    closed = next((r for r in reversed(rows) if r.score is not None), None)
+    high_r = max((r for r in rows if r.score is not None), key=lambda r: r.score, default=None)
+    low_r = min((r for r in rows if r.score is not None), key=lambda r: r.score, default=None)
+    flips = 0
+    prev_sign = 0
+    for s in scores:
+        sign = 1 if s > 0 else -1 if s < 0 else 0
+        if sign != 0 and prev_sign != 0 and sign != prev_sign:
+            flips += 1
+        if sign != 0:
+            prev_sign = sign
+    avg = round(sum(scores) / len(scores), 2) if scores else None
+    price_move = None
+    if len(prices) >= 2 and prices[0] not in (None, 0):
+        price_move = round((prices[-1] - prices[0]) / prices[0] * 100.0, 2)
+    def _mm(m):
+        if m is None:
+            return None
+        return f"{m // 60:02d}:{m % 60:02d}"
+    return {
+        "status": "ok", "symbol": symbol.upper(),
+        "trading_date": day.isoformat(),
+        "bars": len(rows),
+        "stats": {
+            "score_now": closed.score if closed else None,
+            "score_now_time": _mm(closed.minute) if closed else None,
+            "score_now_label": closed.label if closed else None,
+            "opened_at": opened.score if opened else None,
+            "opened_at_time": _mm(opened.minute) if opened else None,
+            "high": high_r.score if high_r else None,
+            "high_time": _mm(high_r.minute) if high_r else None,
+            "low": low_r.score if low_r else None,
+            "low_time": _mm(low_r.minute) if low_r else None,
+            "average": avg,
+            "flips": flips,
+            "price_move_pct": price_move,
+            "last_price": closed.last_price if closed else None,
+            "first_price": opened.last_price if opened else None,
+        },
+    }
+
+
 def tape_dates(db, user_id: int, symbol: Optional[str] = None) -> list[str]:
     """Distinct trading dates we have tape for — optionally filtered by symbol.
     Used by the Tape viewer's date picker."""
