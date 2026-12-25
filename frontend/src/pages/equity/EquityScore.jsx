@@ -296,8 +296,9 @@ export default function EquityScore() {
   }, [rows]);
 
   const tally = useMemo(() => {
-    const t = { bull: 0, neutral: 0, bear: 0, unavail: 0 };
+    const t = { bull: 0, neutral: 0, bear: 0, unavail: 0, paused: 0 };
     for (const r of rows) {
+      if (r.enabled === false) { t.paused += 1; continue; }
       if (r.score == null) t.unavail += 1;
       else if (r.score >=  12) t.bull += 1;
       else if (r.score <= -12) t.bear += 1;
@@ -645,8 +646,11 @@ function StatTile({ label, value, hint, tone = 'off', icon, onClick, clickHint }
 function ScoreCard({ row, expanded, onToggle }) {
   const s = row.score;
   const label = row.label;
-  // Big colour gradient background per label
+  const paused = row.enabled === false;
+  // Big colour gradient background per label — paused symbols get a muted look
+  // regardless of score, so the "paused" state is instantly readable.
   const bgGrad = (() => {
+    if (paused)    return 'from-gray-500/5  to-surface-1 border-surface-3/60';
     if (s == null) return 'from-amber-500/10 to-surface-1 border-amber-500/30';
     if (s >=  35)  return 'from-emerald-500/20 to-surface-1 border-emerald-500/40';
     if (s >=  12)  return 'from-emerald-500/10 to-surface-1 border-emerald-500/30';
@@ -661,13 +665,19 @@ function ScoreCard({ row, expanded, onToggle }) {
   const skippedReasons = (row.components || []).filter((c) => c.skipped);
   const presentCount = (row.components || []).length - skippedReasons.length;
   return (
-    <div className={`bg-gradient-to-br ${bgGrad} border rounded-lg overflow-hidden transition-shadow hover:shadow-lg`}>
+    <div className={`bg-gradient-to-br ${bgGrad} border rounded-lg overflow-hidden transition-shadow hover:shadow-lg ${paused ? 'opacity-60' : ''}`}>
       <div className="p-3.5">
         <div className="flex items-start justify-between gap-2 mb-2">
           <div className="min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
               <span className="font-mono font-bold text-gray-100 text-base truncate">{row.symbol}</span>
               <span className="text-[10px] text-gray-500 font-mono">{row.exchange}</span>
+              {paused && (
+                <span className="text-[9.5px] px-1.5 py-px rounded border bg-gray-500/15 border-gray-500/40 text-gray-300 flex items-center gap-1"
+                      title="This symbol is paused — it's hidden from the main view but data is still being collected in the background.">
+                  <EyeOff className="w-2.5 h-2.5" /> PAUSED
+                </span>
+              )}
               {row.stale && row.trading_date && (
                 <span className="text-[9.5px] px-1.5 py-px rounded border bg-amber-500/10 border-amber-500/40 text-amber-300"
                       title={`Score is from ${row.trading_date}. Updates on the next trading session.`}>

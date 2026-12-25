@@ -295,7 +295,10 @@ def latest(db, user_id: int) -> dict:
     """
     today = now_ist().date()
     wl = watchlist_get(db, user_id)
-    symbols = [w["symbol"] for w in wl if w["enabled"]]
+    # Query ticks for EVERY symbol on the watchlist, whether enabled or paused.
+    # Paused symbols still accumulate tape in the background; the UI simply
+    # renders them in a muted "paused" state.
+    symbols = [w["symbol"] for w in wl]
     if not symbols:
         return {"status": "ok", "trading_date": today.isoformat(),
                 "market_open": is_market_open(), "rows": []}
@@ -613,7 +616,11 @@ def tick(db, user_id: int, broker) -> dict:
     if cfg.get("live_hours_only", False) and not market_open:
         return {"ok": True, "status": "closed", "minute": now.hour * 60 + now.minute}
 
-    wl = [w for w in watchlist_get(db, user_id) if w["enabled"]]
+    # Score EVERY symbol on the watchlist — including ones the user has toggled
+    # "paused" (eye-off). The enabled flag is a VIEW preference; data collection
+    # continues in the background so the bias tape stays complete and the user
+    # can re-enable any symbol without a gap.
+    wl = watchlist_get(db, user_id)
     if not wl:
         return {"ok": True, "status": "empty_watchlist"}
 
