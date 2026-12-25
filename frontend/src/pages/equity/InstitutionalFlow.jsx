@@ -361,10 +361,20 @@ export default function InstitutionalFlow() {
             {flow.calendar_warning}
           </div>
         )}
+        {flow?.backfill_source_broken && (
+          <div className="mb-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5
+                          text-[11.5px] text-amber-300">
+            <b>Historical backfill is unavailable right now.</b>{' '}
+            The by-date source (Moneycontrol history) did not answer
+            {flow.backfill_error ? ` — ${flow.backfill_error}` : ''}.
+            The ledger shows only today's session and the days this app captured earlier. Older
+            sessions will reappear automatically once the source is back.
+          </div>
+        )}
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-gray-500 mb-2">
           {flow?.pending ? <Chip tone="warn">{flow.pending} awaiting publication</Chip> : null}
           {flow?.backfilled ? <Chip>{flow.backfilled} net only</Chip> : null}
-          {flow?.not_captured ? <Chip>{flow.not_captured} before any source</Chip> : null}
+          {flow?.not_captured ? <Chip>{flow.not_captured} not captured</Chip> : null}
           <span>{ledgerView === 'cash'
             ? '₹ crore. Net = buy − sell.'
             : '₹ crore, net, per book. A positive figure is net buying in that book.'}</span>

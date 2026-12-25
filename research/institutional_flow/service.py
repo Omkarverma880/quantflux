@@ -498,6 +498,13 @@ class InstitutionalFlowService:
         # long ago and simply never captured, because NSE only serves the latest day.
         earliest = min(rows) if rows else None
         out, missed, conflicts = [], 0, []
+        # When the backfill source (Moneycontrol history) is down, filling the whole window with
+        # "pending" placeholder rows is misleading — those rows are not "awaiting publication",
+        # the source we would have used to show them is broken. In that state, keep "pending"
+        # only for today's session (which is genuinely pre-publication) and silently drop the
+        # rest so the ledger shows just the days we actually have figures for.
+        backfill_broken = not series.get("available")
+        status_date = status.get("session_date")
         for d in wanted:
             r = rows.get(d)
             if r:
@@ -513,6 +520,11 @@ class InstitutionalFlowService:
                 # Published long before anything here was recording, and no source we have
                 # serves it. A row of dashes for every such day is noise, not information, so
                 # the session is left out and only counted.
+                missed += 1
+                continue
+            if backfill_broken and d != status_date:
+                # Backfill source is dead; this day isn't pre-publication, we just can't fill it.
+                # Count it rather than show a sea of "pending" placeholders.
                 missed += 1
                 continue
             out.append({
@@ -531,6 +543,8 @@ class InstitutionalFlowService:
                      "no trading that day. The session is shown — a published figure beats a "
                      "hand-maintained list — but the list needs correcting."
                      % ", ".join(conflicts)) if conflicts else None),
+                "backfill_source_broken": backfill_broken,
+                "backfill_error": series.get("error") if backfill_broken else None,
                 "earliest_recorded": earliest,
                 "backfilled": sum(1 for r in out if r.get("backfilled")),
                 "index_source": idx.get("source") if idx.get("available") else None,

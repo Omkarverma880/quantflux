@@ -280,6 +280,12 @@ _TABLE_RE = re.compile(r"<table[^>]*>(.*?)</table>", re.S | re.I)
 _TR_RE = re.compile(r"<tr[^>]*>(.*?)</tr>", re.S | re.I)
 _CELL_RE = re.compile(r"<t[dh][^>]*>(.*?)</t[dh]>", re.S | re.I)
 _NEXT_DATA_RE = re.compile(r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>', re.S)
+# Any <script> tag whose body mentions fiiDiiData — a wider net for the case where
+# Moneycontrol renames or drops the __NEXT_DATA__ id but still serves the payload inline.
+_ANY_SCRIPT_RE = re.compile(r'<script[^>]*>(.*?)</script>', re.S)
+# React Server Components streaming chunks — self.__next_f.push(["<chunk-id>","<json-str>"]).
+# Modern Next.js apps often use this instead of a single __NEXT_DATA__ blob.
+_NEXT_F_RE = re.compile(r'self\.__next_f\.push\(\[\d+,\s*"([^"]*(?:\\.[^"]*)*)"\s*\]\)', re.S)
 _ET_LINK_RE = re.compile(r'<a[^>]+href="([^"]+)"[^>]*>(.*?)</a>', re.S | re.I)
 
 
@@ -427,6 +433,120 @@ def fetch_fii_dii_moneycontrol(force: bool = False, timeout: int = 20) -> dict:
     return {**out, "cached": False, "age_seconds": 0.0}
 
 
+def _extract_fii_dii_rows(page: str) -> list:
+    """Pull the fiiDiiData array out of a Moneycontrol history page.
+
+    The page's data encapsulation has shifted over time; this tries each known shape in turn and
+    returns the first non-empty array. Strategies, in order:
+
+      1. Classic Next.js ``<script id="__NEXT_DATA__">`` blob with
+         ``props.pageProps.FiiDiiData.fiiDiiData``.
+      2. Any ``<script>`` tag whose body contains ``fiiDiiData`` — handles the case where the
+         script id is renamed but the inline JSON is still present.
+      3. ``self.__next_f.push(...)`` RSC streaming chunks — the pattern modern Next.js apps use
+         when they stream server-rendered React Server Components instead of hydrating a single
+         JSON blob.
+
+    Returns ``[]`` when nothing yields rows; the caller decides whether that's a fatal error or
+    a valid empty response.
+    """
+    import json as _json
+
+    def _coerce_rows(blob) -> list:
+        """Walk any decoded JSON structure and return the first list of dicts that looks
+        like the FII/DII series (fiiCM or similar keys present)."""
+        if isinstance(blob, list):
+            if blob and isinstance(blob[0], dict) and any(
+                    k in blob[0] for k in ("fiiCM", "diiCM", "fiiIdxFut")):
+                return blob
+            for item in blob:
+                found = _coerce_rows(item)
+                if found:
+                    return found
+        elif isinstance(blob, dict):
+            direct = blob.get("fiiDiiData")
+            if isinstance(direct, list) and direct:
+                return direct
+            for v in blob.values():
+                found = _coerce_rows(v)
+                if found:
+                    return found
+        return []
+
+    m = _NEXT_DATA_RE.search(page)
+    if m:
+        try:
+            blob = _json.loads(m.group(1))
+            raw = (((blob.get("props") or {}).get("pageProps") or {})
+                   .get("FiiDiiData") or {}).get("fiiDiiData")
+            if raw:
+                return raw
+            # Shape may have moved — search the whole blob.
+            raw = _coerce_rows(blob)
+            if raw:
+                return raw
+        except Exception:
+            pass
+
+    for body in _ANY_SCRIPT_RE.findall(page):
+        if "fiiDiiData" not in body:
+            continue
+        for frag in re.findall(r'(\[\s*\{[^\[\]]*?"fiiCM"[^\[\]]*?\}[^\[\]]*\])', body, re.S):
+            try:
+                parsed = _json.loads(frag)
+                if isinstance(parsed, list) and parsed:
+                    return parsed
+            except Exception:
+                continue
+        start = body.find('"fiiDiiData"')
+        if start >= 0:
+            arr_start = body.find('[', start)
+            if arr_start >= 0:
+                depth = 0
+                for i in range(arr_start, len(body)):
+                    ch = body[i]
+                    if ch == '[':
+                        depth += 1
+                    elif ch == ']':
+                        depth -= 1
+                        if depth == 0:
+                            try:
+                                parsed = _json.loads(body[arr_start:i + 1])
+                                if isinstance(parsed, list) and parsed:
+                                    return parsed
+                            except Exception:
+                                pass
+                            break
+
+    for chunk_literal in _NEXT_F_RE.findall(page):
+        try:
+            chunk = _json.loads('"' + chunk_literal + '"')
+        except Exception:
+            continue
+        if "fiiDiiData" not in chunk:
+            continue
+        start = chunk.find('"fiiDiiData"')
+        arr_start = chunk.find('[', start) if start >= 0 else -1
+        if arr_start < 0:
+            continue
+        depth = 0
+        for i in range(arr_start, len(chunk)):
+            ch = chunk[i]
+            if ch == '[':
+                depth += 1
+            elif ch == ']':
+                depth -= 1
+                if depth == 0:
+                    try:
+                        parsed = _json.loads(chunk[arr_start:i + 1])
+                        if isinstance(parsed, list) and parsed:
+                            return parsed
+                    except Exception:
+                        pass
+                    break
+    return []
+
+
 def fetch_fii_dii_history(force: bool = False) -> dict:
     """~30 sessions of FII/DII cash net, FII's derivative books, and the index close per day.
 
@@ -447,16 +567,11 @@ def fetch_fii_dii_history(force: bool = False) -> dict:
             "source": "Moneycontrol — FII/DII activity history",
             "source_url": MC_FII_DII}
     try:
-        import json as _json
         page = _fetch_html(MC_FII_DII, timeout=25)
-        m = _NEXT_DATA_RE.search(page)
-        if not m:
-            raise ValueError("the page's data block was not found")
-        blob = _json.loads(m.group(1))
-        raw = (((blob.get("props") or {}).get("pageProps") or {})
-               .get("FiiDiiData") or {}).get("fiiDiiData") or []
+        raw = _extract_fii_dii_rows(page)
         if not raw:
-            raise ValueError("the history series was empty")
+            raise ValueError("the FII/DII history block was not found on the page "
+                             "(tried __NEXT_DATA__, inline script bodies, and RSC chunks)")
         rows = []
         for r in raw:
             d = _as_date(r.get("date"))
