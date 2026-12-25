@@ -78,7 +78,6 @@ export default function EquityScore() {
   const fastPollRef = useRef(null);         // short-lived aggressive poll after Add
   const [tapeOpen, setTapeOpen] = useState(false);
   const [pinPrompt, setPinPrompt] = useState(null);     // {mode:'lock'|'unlock', onSubmit}
-  const [tapeMiniStats, setTapeMiniStats] = useState(null);
 
   const flash = (m) => { setMsg(m); setTimeout(() => setMsg(''), 2200); };
   const fail = (m) => { setErr(m); setTimeout(() => setErr(''), 4500); };
@@ -94,13 +93,6 @@ export default function EquityScore() {
     } catch (e) {
       // network blips are quiet
     }
-  }, []);
-
-  const loadTapeStats = useCallback(async () => {
-    try {
-      const r = await api.eqxTapeStats();
-      if (r.status === 'ok') setTapeMiniStats(r);
-    } catch { /* quiet */ }
   }, []);
 
   const loadAll = useCallback(async () => {
@@ -123,14 +115,14 @@ export default function EquityScore() {
     }
   }, []);
 
-  useEffect(() => { loadAll(); loadTapeStats(); }, [loadAll, loadTapeStats]);
+  useEffect(() => { loadAll(); }, [loadAll]);
 
   // Live-poll every 30s so the board breathes between forced refreshes
   useEffect(() => {
     if (pollRef.current) clearInterval(pollRef.current);
-    pollRef.current = setInterval(() => { loadLatest(); loadTapeStats(); }, 30000);
+    pollRef.current = setInterval(loadLatest, 30000);
     return () => { if (pollRef.current) clearInterval(pollRef.current); };
-  }, [loadLatest, loadTapeStats]);
+  }, [loadLatest]);
 
   const tickNow = async () => {
     setRefreshing(true);
@@ -419,8 +411,11 @@ export default function EquityScore() {
       {/* ── main workspace: watchlist on the left, score cards on the right ─── */}
       <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,300px)_minmax(0,1fr)] gap-4">
 
-        {/* LEFT — watchlist panel */}
-        <div className="card p-3 lg:sticky lg:top-4 h-max min-w-0 overflow-hidden">
+        {/* LEFT — watchlist panel. Sticky and height-capped so it never runs
+            longer than the viewport, and the symbol list scrolls internally
+            if the user ever grows the watchlist beyond what fits. */}
+        <div className="card p-3 lg:sticky lg:top-4 h-max min-w-0 overflow-hidden
+                        lg:max-h-[calc(100vh-2rem)] flex flex-col">
           <div className="flex items-center gap-2 mb-3 min-w-0">
             <h3 className="font-semibold text-gray-100 flex items-center gap-1.5 text-sm min-w-0 flex-1">
               <Eye className="w-4 h-4 text-brand-400 shrink-0" />
@@ -494,7 +489,7 @@ export default function EquityScore() {
               Empty watchlist. Start with 5–15 names you actively track.
             </div>
           ) : (
-            <div className="space-y-1 max-h-[420px] overflow-y-auto pr-0.5">
+            <div className="space-y-1 overflow-y-auto pr-0.5 flex-1 min-h-0">
               {watchlist.map((w) => (
                 <div key={w.id}
                      className={`flex items-center gap-1.5 text-xs px-2 py-1 rounded border min-w-0 ${
@@ -538,96 +533,32 @@ export default function EquityScore() {
             </div>
           )}
 
-          <div className="mt-3 pt-3 border-t border-surface-3/60">
-            <div className="flex items-center justify-between text-[11px] text-gray-500">
-              <span>Cadence (live hrs)</span>
-              <select
-                value={cfg?.cadence_s || 60}
-                onChange={(e) => changeCadence(e.target.value)}
-                className="input-field !py-0.5 !px-1.5 text-[11px]"
-              >
-                <option value="60">1 min</option>
-                <option value="120">2 min</option>
-                <option value="300">5 min</option>
-                <option value="600">10 min</option>
-              </select>
-            </div>
+          <div className="mt-3 pt-3 border-t border-surface-3/60 flex items-center justify-between text-[11px] text-gray-500">
+            <span>Cadence (live hrs)</span>
+            <select
+              value={cfg?.cadence_s || 60}
+              onChange={(e) => changeCadence(e.target.value)}
+              className="input-field !py-0.5 !px-1.5 text-[11px]"
+            >
+              <option value="60">1 min</option>
+              <option value="120">2 min</option>
+              <option value="300">5 min</option>
+              <option value="600">10 min</option>
+            </select>
           </div>
 
-          {/* ── Score legend (visual thresholds) ─────────── */}
-          <div className="mt-4 pt-3 border-t border-surface-3/60">
-            <div className="text-[10px] text-gray-500 uppercase tracking-wider mb-2">
-              Score scale
-            </div>
-            <div className="flex rounded-md overflow-hidden text-[8.5px] font-bold text-white mb-1.5">
-              <div style={{ width: '18%' }} className="py-1 text-center bg-red-900/80"    title="≤ −35">S−</div>
-              <div style={{ width: '22%' }} className="py-1 text-center bg-amber-900/70"  title="−35…−12">Bear</div>
-              <div style={{ width: '20%' }} className="py-1 text-center bg-gray-700"      title="±12">·</div>
-              <div style={{ width: '22%' }} className="py-1 text-center bg-emerald-800/70" title="+12…+35">Bull</div>
-              <div style={{ width: '18%' }} className="py-1 text-center bg-emerald-900/90" title="≥ +35">S+</div>
-            </div>
-            <div className="flex justify-between text-[9px] text-gray-500 font-mono">
-              <span>-100</span><span>-35</span><span>-12</span>
-              <span>+12</span><span>+35</span><span>+100</span>
-            </div>
-          </div>
-
-          {/* ── Live tape stats — compact ─────────────── */}
+          {/* Score scale — compact, inline, no extra header noise */}
           <div className="mt-3 pt-3 border-t border-surface-3/60">
-            <div className="flex items-center justify-between mb-2">
-              <span className="text-[10px] text-gray-500 uppercase tracking-wider">Bias tape</span>
-              <button onClick={() => setTapeOpen(true)}
-                      className="text-[10.5px] text-brand-400 hover:text-brand-300 flex items-center gap-1">
-                <Database className="w-3 h-3" /> Open
-              </button>
+            <div className="flex rounded overflow-hidden text-[8.5px] font-bold text-white mb-1">
+              <div style={{ width: '18%' }} className="py-0.5 text-center bg-red-900/80"     title="Strong Bearish  ≤ −35">S−</div>
+              <div style={{ width: '22%' }} className="py-0.5 text-center bg-amber-900/70"   title="Bearish  −35 … −12">Bear</div>
+              <div style={{ width: '20%' }} className="py-0.5 text-center bg-gray-700"       title="Neutral  ±12">·</div>
+              <div style={{ width: '22%' }} className="py-0.5 text-center bg-emerald-800/70" title="Bullish  +12 … +35">Bull</div>
+              <div style={{ width: '18%' }} className="py-0.5 text-center bg-emerald-900/90" title="Strong Bullish  ≥ +35">S+</div>
             </div>
-            {tapeMiniStats ? (
-              <div className="grid grid-cols-2 gap-1.5 text-[10.5px]">
-                <div className="bg-surface-2/60 border border-surface-3 rounded px-2 py-1.5">
-                  <div className="text-gray-500 text-[9px] uppercase tracking-wider">Ticks</div>
-                  <div className="text-gray-100 font-mono font-semibold">{(tapeMiniStats.ticks || 0).toLocaleString()}</div>
-                </div>
-                <div className="bg-surface-2/60 border border-surface-3 rounded px-2 py-1.5">
-                  <div className="text-gray-500 text-[9px] uppercase tracking-wider">Symbols</div>
-                  <div className="text-gray-100 font-mono font-semibold">{tapeMiniStats.symbols || 0}</div>
-                </div>
-                <div className="col-span-2 bg-surface-2/60 border border-surface-3 rounded px-2 py-1.5">
-                  <div className="text-gray-500 text-[9px] uppercase tracking-wider">Range</div>
-                  <div className="text-gray-100 font-mono text-[10.5px] truncate">
-                    {tapeMiniStats.earliest && tapeMiniStats.latest
-                      ? `${tapeMiniStats.earliest} → ${tapeMiniStats.latest}`
-                      : '—'}
-                  </div>
-                </div>
-              </div>
-            ) : (
-              <div className="text-[10.5px] text-gray-600 italic">loading…</div>
-            )}
-          </div>
-
-          {/* ── Tips ───────────────────────────────── */}
-          <div className="mt-3 pt-3 border-t border-surface-3/60">
-            <div className="text-[10px] text-gray-500 uppercase tracking-wider mb-2">
-              Quick tips
+            <div className="flex justify-between text-[9px] text-gray-500 font-mono px-0.5">
+              <span>-100</span><span>-35</span><span>-12</span><span>+12</span><span>+35</span><span>+100</span>
             </div>
-            <ul className="space-y-1.5 text-[10.5px] text-gray-400 leading-snug">
-              <li className="flex gap-1.5">
-                <span className="text-brand-400 shrink-0">·</span>
-                <span>Click <span className="text-brand-300">Why?</span> on any score card for the component breakdown.</span>
-              </li>
-              <li className="flex gap-1.5">
-                <span className="text-brand-400 shrink-0">·</span>
-                <span>Lock the list with the padlock so edits need your PIN.</span>
-              </li>
-              <li className="flex gap-1.5">
-                <span className="text-brand-400 shrink-0">·</span>
-                <span>Open <span className="text-brand-300">Manual</span> (top-right) for the full guide.</span>
-              </li>
-              <li className="flex gap-1.5">
-                <span className="text-brand-400 shrink-0">·</span>
-                <span>Tape stores history indefinitely — clear only from the Tape drawer.</span>
-              </li>
-            </ul>
           </div>
         </div>
 
