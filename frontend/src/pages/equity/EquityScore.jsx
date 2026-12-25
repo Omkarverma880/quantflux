@@ -285,11 +285,14 @@ export default function EquityScore() {
   };
 
   const sortedRows = useMemo(() => {
-    // Paused (eye-off) symbols are intentionally dropped from the board — the
-    // backend keeps scoring them and writing to the bias tape, but the user has
-    // asked to hide them from view. Toggle eye-on in the watchlist panel to
-    // bring them back.
-    const copy = rows.filter((r) => r.enabled !== false);
+    // Paused (eye-off) symbols stay VISIBLE on the board but their displayed
+    // data is blanked to "Unavailable" — the user wants the card to remain so
+    // they can see the symbol slot, without it looking like real data is live.
+    // The backend keeps scoring and writing to the bias tape regardless.
+    const copy = rows.map((r) => (r.enabled === false
+      ? { ...r, score: null, label: 'Unavailable', last_price: null,
+          day_change_pct: null, components: [] }
+      : r));
     copy.sort((a, b) => {
       const av = a.score == null ? -999 : a.score;
       const bv = b.score == null ? -999 : b.score;
