@@ -409,33 +409,32 @@ export default function EquityScore() {
       )}
 
       {/* ── main workspace: watchlist on the left, score cards on the right ─── */}
-      <div className="grid grid-cols-1 lg:grid-cols-[320px_1fr] gap-4">
+      <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,300px)_minmax(0,1fr)] gap-4">
 
         {/* LEFT — watchlist panel */}
-        <div className="card p-4 lg:sticky lg:top-4 h-max">
-          <div className="flex items-center justify-between mb-3">
-            <h3 className="font-semibold text-gray-100 flex items-center gap-2">
-              <Eye className="w-4 h-4 text-brand-400" /> Watchlist
+        <div className="card p-3 lg:sticky lg:top-4 h-max min-w-0 overflow-hidden">
+          <div className="flex items-center gap-2 mb-3 min-w-0">
+            <h3 className="font-semibold text-gray-100 flex items-center gap-1.5 text-sm min-w-0 flex-1">
+              <Eye className="w-4 h-4 text-brand-400 shrink-0" />
+              <span className="truncate">Watchlist</span>
               {locked && (
-                <span className="text-[10px] px-1.5 py-0.5 rounded border bg-amber-500/15 border-amber-500/40 text-amber-300 flex items-center gap-1">
-                  <Lock className="w-3 h-3" /> LOCKED
+                <span className="text-[9px] px-1.5 py-0.5 rounded border bg-amber-500/15 border-amber-500/40 text-amber-300 flex items-center gap-0.5 shrink-0">
+                  <Lock className="w-2.5 h-2.5" /> LOCKED
                 </span>
               )}
             </h3>
-            <div className="flex items-center gap-1">
-              <span className="text-[11px] text-gray-500 mr-1">{watchlist.length}</span>
-              <button
-                onClick={locked ? promptUnlock : promptLock}
-                className={`p-1 rounded border transition-colors ${
-                  locked
-                    ? 'bg-amber-500/10 border-amber-500/40 text-amber-300 hover:bg-amber-500/20'
-                    : 'bg-surface-2 border-surface-3 text-gray-400 hover:text-brand-400 hover:border-brand-500/40'
-                }`}
-                title={locked ? 'Unlock (PIN required)' : 'Lock the watchlist with a PIN'}
-              >
-                {locked ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}
-              </button>
-            </div>
+            <span className="text-[11px] text-gray-500 shrink-0 tabular-nums">{watchlist.length}</span>
+            <button
+              onClick={locked ? promptUnlock : promptLock}
+              className={`p-1 rounded border transition-colors shrink-0 ${
+                locked
+                  ? 'bg-amber-500/10 border-amber-500/40 text-amber-300 hover:bg-amber-500/20'
+                  : 'bg-surface-2 border-surface-3 text-gray-400 hover:text-brand-400 hover:border-brand-500/40'
+              }`}
+              title={locked ? 'Unlock (PIN required)' : 'Lock the watchlist with a PIN'}
+            >
+              {locked ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}
+            </button>
           </div>
 
           {locked ? (
@@ -487,41 +486,45 @@ export default function EquityScore() {
               Empty watchlist. Start with 5–15 names you actively track.
             </div>
           ) : (
-            <div className="space-y-1 max-h-[380px] overflow-y-auto pr-1">
+            <div className="space-y-1 max-h-[420px] overflow-y-auto pr-0.5">
               {watchlist.map((w) => (
                 <div key={w.id}
-                     className={`flex items-center gap-2 text-xs px-2 py-1.5 rounded border ${
+                     className={`flex items-center gap-1.5 text-xs px-2 py-1 rounded border min-w-0 ${
                        w.enabled
                          ? 'bg-surface-2 border-surface-3 text-gray-200'
                          : 'bg-surface-1/50 border-surface-3 text-gray-500'
                      }`}>
-                  <span className={`font-mono font-semibold ${w.enabled ? '' : 'line-through'}`}>
-                    {w.symbol}
-                  </span>
-                  {w.display_name && (
-                    <span className="text-[10px] text-gray-500 truncate flex-1">{w.display_name}</span>
-                  )}
-                  {!w.display_name && <span className="flex-1" />}
-                  {locked ? (
-                    <Lock className="w-3 h-3 text-amber-500/60" />
-                  ) : (
-                    <>
-                      <button
-                        title={w.enabled ? 'Pause this symbol' : 'Resume this symbol'}
-                        onClick={() => toggleWatchlistEntry(w.id, w.enabled)}
-                        className="text-gray-500 hover:text-brand-400"
-                      >
-                        {w.enabled ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
-                      </button>
-                      <button
-                        title="Remove"
-                        onClick={() => removeByWatchlistId(w.id, w.symbol)}
-                        className="text-gray-500 hover:text-red-400"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </>
-                  )}
+                  <div className="min-w-0 flex-1 overflow-hidden">
+                    <div className={`font-mono font-semibold text-[11.5px] truncate ${w.enabled ? '' : 'line-through'}`}
+                         title={w.display_name ? `${w.symbol} · ${w.display_name}` : w.symbol}>
+                      {w.symbol}
+                    </div>
+                    {w.display_name && (
+                      <div className="text-[9.5px] text-gray-500 truncate leading-tight">{w.display_name}</div>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-0.5 shrink-0">
+                    {locked ? (
+                      <Lock className="w-3 h-3 text-amber-500/60" />
+                    ) : (
+                      <>
+                        <button
+                          title={w.enabled ? 'Pause this symbol' : 'Resume this symbol'}
+                          onClick={() => toggleWatchlistEntry(w.id, w.enabled)}
+                          className="p-0.5 text-gray-500 hover:text-brand-400"
+                        >
+                          {w.enabled ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+                        </button>
+                        <button
+                          title="Remove"
+                          onClick={() => removeByWatchlistId(w.id, w.symbol)}
+                          className="p-0.5 text-gray-500 hover:text-red-400"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </>
+                    )}
+                  </div>
                 </div>
               ))}
             </div>
@@ -1119,39 +1122,76 @@ function TapeDrawer({ open, onClose, rows }) {
   );
 }
 
+const COMP_ORDER = [
+  ['delivery_surge',          'Dlvry'],
+  ['institutional_footprint', 'Inst'],
+  ['rvol',                    'RVol'],
+  ['trend_stack',             'Trend'],
+  ['alpha_vs_nifty',          'α'],
+  ['range_position',          'Range'],
+  ['orderbook_imbalance',     'Book'],
+];
+
+function compCell(components, name) {
+  const c = (components || []).find((x) => x.name === name);
+  if (!c || c.skipped || c.value == null) {
+    return <span className="text-gray-600">—</span>;
+  }
+  const v = c.value;
+  const tone = v > 0 ? 'text-emerald-400' : v < 0 ? 'text-red-400' : 'text-gray-400';
+  return <span className={`${tone}`}>{v > 0 ? '+' : ''}{v.toFixed(2)}</span>;
+}
+
+function presentCount(components) {
+  if (!components || !components.length) return '—';
+  const present = components.filter((c) => !c.skipped).length;
+  return `${present}/${components.length}`;
+}
+
 function TapeTable({ rows }) {
   return (
     <div className="overflow-auto border border-surface-3 rounded-md">
-      <table className="w-full text-xs">
-        <thead className="text-[10px] text-gray-500 uppercase tracking-wider bg-surface-2 sticky top-0">
+      <table className="w-full text-xs min-w-[920px]">
+        <thead className="text-[9.5px] text-gray-500 uppercase tracking-wider bg-surface-2 sticky top-0 z-10">
           <tr>
-            <th className="text-left px-2 py-1.5">Date</th>
-            <th className="text-left px-2 py-1.5">Time</th>
+            <th className="text-left  px-2 py-1.5 whitespace-nowrap">Date</th>
+            <th className="text-left  px-2 py-1.5 whitespace-nowrap">Time</th>
             <th className="text-right px-2 py-1.5">Score</th>
-            <th className="text-left px-2 py-1.5">Label</th>
-            <th className="text-right px-2 py-1.5">Price</th>
-            <th className="text-right px-2 py-1.5">Day %</th>
+            <th className="text-left  px-2 py-1.5">Label</th>
+            <th className="text-right px-2 py-1.5 whitespace-nowrap">Price</th>
+            <th className="text-right px-2 py-1.5 whitespace-nowrap">Day %</th>
+            <th className="text-center px-2 py-1.5 whitespace-nowrap" title="Signals that contributed to this score, out of 7">
+              Sig
+            </th>
+            {COMP_ORDER.map(([k, l]) => (
+              <th key={k} className="text-right px-1.5 py-1.5 whitespace-nowrap"
+                  title={COMPONENT_LABELS[k] || k}>{l}</th>
+            ))}
           </tr>
         </thead>
-        <tbody>
+        <tbody className="font-mono">
           {rows.map((r, i) => (
             <tr key={`${r.trading_date}:${r.minute}:${i}`}
                 className="border-t border-surface-3/60 hover:bg-surface-2/40">
-              <td className="px-2 py-1 font-mono text-gray-300">{r.trading_date}</td>
-              <td className="px-2 py-1 font-mono text-gray-300">{r.time}</td>
-              <td className={`px-2 py-1 text-right font-mono font-semibold ${scoreColour(r.score)}`}>
+              <td className="px-2 py-1 text-gray-300 whitespace-nowrap">{r.trading_date}</td>
+              <td className="px-2 py-1 text-gray-300 whitespace-nowrap">{r.time}</td>
+              <td className={`px-2 py-1 text-right font-semibold ${scoreColour(r.score)}`}>
                 {r.score == null ? '—' : (r.score > 0 ? `+${r.score}` : r.score)}
               </td>
-              <td className="px-2 py-1 text-gray-300">
+              <td className="px-2 py-1">
                 <span className={`text-[10px] px-1.5 py-px rounded border ${labelClass(r.label)}`}>{r.label || '—'}</span>
               </td>
-              <td className="px-2 py-1 text-right font-mono text-gray-300">{priceFmt(r.last_price)}</td>
-              <td className={`px-2 py-1 text-right font-mono ${
+              <td className="px-2 py-1 text-right text-gray-300 whitespace-nowrap">{priceFmt(r.last_price)}</td>
+              <td className={`px-2 py-1 text-right whitespace-nowrap ${
                 r.day_change_pct == null ? 'text-gray-500'
                 : r.day_change_pct > 0 ? 'text-emerald-400'
                 : r.day_change_pct < 0 ? 'text-red-400' : 'text-gray-300'}`}>
                 {pctFmt(r.day_change_pct)}
               </td>
+              <td className="px-2 py-1 text-center text-gray-400">{presentCount(r.components)}</td>
+              {COMP_ORDER.map(([k]) => (
+                <td key={k} className="px-1.5 py-1 text-right">{compCell(r.components, k)}</td>
+              ))}
             </tr>
           ))}
         </tbody>
