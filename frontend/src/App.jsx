@@ -48,17 +48,12 @@ import Hunter from './pages/equity/Hunter';
 import MyEquityWorkspace from './pages/equity/MyEquityWorkspace';
 import InstitutionalFlow from './pages/equity/InstitutionalFlow';
 import Wyckoff from './pages/equity/Wyckoff';
-import NiftyOpenReversion from './pages/index/NiftyOpenReversion';
 import IndexStraddle from './pages/index/IndexStraddle';
 import OptionsLab from './pages/index/OptionsLab';
 import OILab from './pages/index/OILab';
 import FluxLab from './pages/index/FluxLab';
 import AnchoredVwap from './pages/index/AnchoredVwap';
-import CasGame from './pages/index/CasGame';
-import RangeLab from './pages/index/RangeLab';
-import PriceActionSignals from './pages/index/PriceActionSignals';
 import CalendarRatio from './pages/index/CalendarRatio';
-import EmaBreakout from './pages/index/EmaBreakout';
 import DataIngestion from './pages/DataIngestion';
 import EquityPMVwapHolding from './pages/equity/PMVwapHolding';
 
@@ -106,17 +101,12 @@ export default function App() {
           <Route path="research/qmre" element={<QMRE />} />
           <Route path="research/market-hub" element={<MarketHub />} />
           <Route path="index-strategy/vwap-options" element={<VwapOptions />} />
-          <Route path="index-strategy/open-reversion" element={<NiftyOpenReversion />} />
           <Route path="index-strategy/straddle" element={<IndexStraddle />} />
           <Route path="index-strategy/options-lab" element={<OptionsLab />} />
           <Route path="index-strategy/oi-lab" element={<OILab />} />
           <Route path="index-strategy/flux-lab" element={<FluxLab />} />
           <Route path="index-strategy/anchored-vwap" element={<AnchoredVwap />} />
-          <Route path="index-strategy/cas-game" element={<CasGame />} />
-          <Route path="index-strategy/range-lab" element={<RangeLab />} />
-          <Route path="index-strategy/price-action" element={<PriceActionSignals />} />
           <Route path="index-strategy/calendar-ratio" element={<CalendarRatio />} />
-          <Route path="index-strategy/ema-breakout" element={<EmaBreakout />} />
           <Route path="data-ingestion" element={<DataIngestion />} />
           <Route path="equity-strategy/pmvwap-holding" element={<EquityPMVwapHolding />} />
           <Route path="equity-strategy/fourth-candle" element={<FourthCandle />} />

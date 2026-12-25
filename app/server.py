@@ -44,16 +44,11 @@ from app.routes.hunter_routes import router as hunter_router
 from app.routes.my_equity_routes import router as my_equity_router
 from app.routes.institutional_flow_routes import router as institutional_flow_router
 from app.routes.wyckoff_routes import router as wyckoff_router
-from app.routes.nifty_open_reversion_routes import router as nifty_open_reversion_router
 from app.routes.vwap_options_routes import router as vwap_options_router
 from app.routes.index_straddle_routes import router as index_straddle_router
 from app.routes.market_store_routes import router as market_store_router
 from app.routes.options_lab_routes import router as options_lab_router
-from app.routes.cas_game_routes import router as cas_game_router
-from app.routes.range_lab_routes import router as range_lab_router
-from app.routes.pas_routes import router as pas_router
 from app.routes.calendar_ratio_routes import router as calendar_ratio_router
-from app.routes.ema_breakout_routes import router as ema_breakout_router
 from app.routes.flux_lab_routes import router as flux_lab_router
 from app.routes.oi_lab_routes import router as oi_lab_router
 from app.routes.oi_bias_routes import router as oi_bias_router
@@ -317,12 +312,6 @@ def _run_strategies_for_user(uid: int):
         if authenticated and (hb.is_active or hb.cfg.get("auto_start") or hb.has_open_positions):
             hb.check()
 
-        # NIFTY open ±offset mean reversion (index signal → spot/option legs).
-        from app.routes.nifty_open_reversion_routes import _get_strategy as _get_nor
-        nor = _get_nor(broker, uid)
-        if authenticated and (nor.is_active or nor.cfg.auto_start or nor.has_open_positions):
-            nor.check()
-
         # VWAP Options Engine (NIFTY index options; paper by default).
         from app.routes.vwap_options_routes import _get_strategy as _get_vwapopt
         vo = _get_vwapopt(broker, uid, db)
@@ -387,34 +376,6 @@ def _run_strategies_for_user(uid: int):
                 _flux_paper.check(db, uid, broker)
             except Exception as exc:
                 print(f"[BG] Flux Lab paper error user {uid}: {exc}", flush=True)
-
-        # CAS Game Play: idle until you press Start, and it places real orders only when its own
-        # mode is live and the app itself is out of paper mode.
-        if authenticated:
-            try:
-                from research.cas_game.live import ENGINE as _cas
-                _cas.check(db, uid, broker)
-            except Exception as exc:
-                print(f"[BG] CAS game error user {uid}: {exc}", flush=True)
-
-        # 20 EMA Single Candle Breakout: idle until you press Start. Real orders need its own
-        # live mode AND the app out of paper mode AND the risk fence down — the same three
-        # gates as every other desk, checked in its own _order and nowhere else.
-        if authenticated:
-            try:
-                from research.ema_breakout.live import ENGINE as _ema_breakout
-                _ema_breakout.check(db, uid, broker)
-            except Exception as exc:
-                print(f"[BG] EMA breakout error user {uid}: {exc}", flush=True)
-
-        # 5 & 60 Minute Range: idle until you press Start. Real orders need its own live mode
-        # AND the app out of paper mode AND the risk fence down.
-        if authenticated:
-            try:
-                from research.range_lab.live import ENGINE as _range
-                _range.check(db, uid, broker)
-            except Exception as exc:
-                print(f"[BG] Range lab error user {uid}: {exc}", flush=True)
 
         # Short strangle desk: idle until you press Start. Real orders need its own live mode
         # AND the app out of paper mode AND the risk fence down — the same three gates as the
@@ -656,7 +617,6 @@ app.include_router(institutional_flow_router,
                    prefix="/api/equity-strategy/institutional-flow",
                    tags=["Equity-InstitutionalFlow"])
 app.include_router(wyckoff_router, prefix="/api/wyckoff", tags=["Wyckoff"])
-app.include_router(nifty_open_reversion_router, prefix="/api/nifty-open-reversion", tags=["NiftyOpenReversion"])
 app.include_router(vwap_options_router, prefix="/api/index-strategy/vwap-options", tags=["Index-VWAPOptions"])
 app.include_router(index_straddle_router, prefix="/api/index-strategy/straddle", tags=["Index-StraddleEngine"])
 app.include_router(market_store_router, prefix="/api/market-store", tags=["MarketStore"])
@@ -670,11 +630,7 @@ app.include_router(kal_ka_setup_router, prefix="/api/index-strategy/oi-lab/xray2
 app.include_router(gap_score_orb_router, prefix="/api/index-strategy/gap-score-orb", tags=["Index-GapScoreORB"])
 app.include_router(anchored_vwap_router, prefix="/api/index-strategy/anchored-vwap", tags=["Index-AnchoredVWAP"])
 app.include_router(flux_lab_router, prefix="/api/index-strategy/flux-lab", tags=["Index-FluxLab"])
-app.include_router(cas_game_router, prefix="/api/index-strategy/cas-game", tags=["Index-CASGame"])
-app.include_router(range_lab_router, prefix="/api/index-strategy/range-lab", tags=["Index-RangeLab"])
-app.include_router(pas_router, prefix="/api/index-strategy/price-action", tags=["Index-PriceAction"])
 app.include_router(calendar_ratio_router, prefix="/api/index-strategy/calendar-ratio", tags=["Index-CalendarRatio"])
-app.include_router(ema_breakout_router, prefix="/api/index-strategy/ema-breakout", tags=["Index-EmaBreakout"])
 app.include_router(data_ingestion_router, prefix="/api/data-ingestion", tags=["DataIngestion"])
 app.include_router(portfolio_router, prefix="/api/portfolio", tags=["PortfolioAnalytics"])
 app.include_router(manual_trading_router, prefix="/api/manual", tags=["ManualTrading"])

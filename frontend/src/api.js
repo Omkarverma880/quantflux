@@ -623,13 +623,6 @@ export const api = {
 
   // Equity Strategy Workspace — consolidated multi-strategy screener (read-only)
   // Flux Strategy Test Lab — backtest, validate, replay, paper trade
-  casMeta: () => request('/index-strategy/cas-game/meta'),
-  casDesk: () => request('/index-strategy/cas-game/desk'),
-  casConfig: (body) => request('/index-strategy/cas-game/config', { method: 'POST', body: JSON.stringify(body || {}) }),
-  casReset: () => request('/index-strategy/cas-game/reset', { method: 'POST' }),
-  casStart: () => request('/index-strategy/cas-game/start', { method: 'POST' }),
-  casStop: () => request('/index-strategy/cas-game/stop', { method: 'POST' }),
-  casHuntNow: () => request('/index-strategy/cas-game/hunt-now', { method: 'POST' }),
 
   oiAutoDesk: () => request('/index-strategy/oi-lab/autotrade/desk'),
   oiAutoConfig: (updates) => request('/index-strategy/oi-lab/autotrade/config', { method: 'POST', body: JSON.stringify({ updates: updates || {} }) }),
@@ -724,37 +717,10 @@ export const api = {
     return res.blob();
   },
 
-  emaMeta: () => request('/index-strategy/ema-breakout/meta'),
-  emaDesk: () => request('/index-strategy/ema-breakout/desk'),
-  emaConfig: (body) => request('/index-strategy/ema-breakout/config', { method: 'POST', body: JSON.stringify(body || {}) }),
-  emaStart: () => request('/index-strategy/ema-breakout/start', { method: 'POST' }),
-  emaStop: () => request('/index-strategy/ema-breakout/stop', { method: 'POST' }),
-  emaBacktest: (body) => request('/index-strategy/ema-breakout/backtest', { method: 'POST', body: JSON.stringify(body || {}) }),
-
   crMeta: () => request('/index-strategy/calendar-ratio/meta'),
   crLive: (body) => request('/index-strategy/calendar-ratio/live', { method: 'POST', body: JSON.stringify(body || {}) }),
   crDiagnose: (body) => request('/index-strategy/calendar-ratio/diagnose', { method: 'POST', body: JSON.stringify(body || {}) }),
   crBacktest: (body) => request('/index-strategy/calendar-ratio/backtest', { method: 'POST', body: JSON.stringify(body || {}) }),
-
-  pasMeta: () => request('/index-strategy/price-action/meta'),
-  pasLive: (body) => request('/index-strategy/price-action/live', { method: 'POST', body: JSON.stringify(body || {}) }),
-  pasBacktest: (body) => request('/index-strategy/price-action/backtest', { method: 'POST', body: JSON.stringify(body || {}) }),
-
-  rangeMeta: () => request('/index-strategy/range-lab/meta'),
-  rangeDesk: () => request('/index-strategy/range-lab/desk'),
-  rangeGuide: () => request('/index-strategy/range-lab/guide'),
-  rangeConfig: (body) => request('/index-strategy/range-lab/config', { method: 'POST', body: JSON.stringify(body || {}) }),
-  rangeStart: () => request('/index-strategy/range-lab/start', { method: 'POST' }),
-  rangeStop: () => request('/index-strategy/range-lab/stop', { method: 'POST' }),
-  rangeBacktest: (body) => request('/index-strategy/range-lab/backtest', { method: 'POST', body: JSON.stringify(body || {}) }),
-  rangeJob: (id) => request(`/index-strategy/range-lab/job/${id}`),
-  rangeRuns: () => request('/index-strategy/range-lab/runs'),
-  rangeRun: (id) => request(`/index-strategy/range-lab/runs/${id}`),
-  casScan: () => request('/index-strategy/cas-game/scan', { method: 'POST' }),
-  casBacktest: (body) => request('/index-strategy/cas-game/backtest', { method: 'POST', body: JSON.stringify(body || {}) }),
-  casJob: (id) => request(`/index-strategy/cas-game/job/${id}`),
-  casRuns: () => request('/index-strategy/cas-game/runs'),
-  casRun: (id) => request(`/index-strategy/cas-game/runs/${id}`),
 
   flMeta: (u = 'NIFTY') => request(`/index-strategy/flux-lab/meta?underlying=${u}`),
   flDataCheck: (body) => request('/index-strategy/flux-lab/data-check', { method: 'POST', body: JSON.stringify(body) }),
@@ -833,19 +799,6 @@ export const api = {
   wyConfigSave: (partial) => request('/wyckoff/config', { method: 'POST', body: JSON.stringify(partial || {}) }),
 
   // Chart Simulation — single-instrument charting desk
-
-  // NIFTY open ±offset mean reversion — backtest + live/paper
-  norMeta: () => request('/nifty-open-reversion/meta'),
-  norBacktest: (config, write = true) => request('/nifty-open-reversion/backtest', { method: 'POST', body: JSON.stringify({ config: config || {}, write }) }),
-  norLast: () => request('/nifty-open-reversion/last'),
-  norUpload: (file) => { const fd = new FormData(); fd.append('file', file); return requestUpload('/nifty-open-reversion/upload', fd); },
-  norFile: (name) => requestBlob(`/nifty-open-reversion/file/${encodeURIComponent(name)}`),
-  norStatus: () => request('/nifty-open-reversion/status'),
-  norStart: (config) => request('/nifty-open-reversion/start', { method: 'POST', body: JSON.stringify({ config: config || {} }) }),
-  norStop: () => request('/nifty-open-reversion/stop', { method: 'POST' }),
-  norCheck: () => request('/nifty-open-reversion/check', { method: 'POST' }),
-  norPositions: (date) => request(`/nifty-open-reversion/positions${date ? `?date=${encodeURIComponent(date)}` : ''}`),
-  norConfigSave: (partial) => request('/nifty-open-reversion/config', { method: 'POST', body: JSON.stringify(partial || {}) }),
 
   // ── Index Straddle Engine ──
   isMeta: () => request('/index-strategy/straddle/meta'),
