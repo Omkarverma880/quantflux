@@ -59,15 +59,19 @@ export default function EquityScore() {
   const [symInput, setSymInput] = useState('');
   const [exchInput, setExchInput] = useState('NSE');
   const [nameInput, setNameInput] = useState('');
-  // Help panel — defaults to OPEN on first visit, persisted thereafter via localStorage
-  const [helpOpen, setHelpOpen] = useState(() => {
-    try {
-      const saved = localStorage.getItem('eqx_help_open');
-      return saved === null ? true : saved === '1';
-    } catch { return true; }
-  });
+  // Help drawer — always starts closed. Opens via the "Manual" button in the header.
+  // Esc closes it, backdrop click closes it.
+  const [helpOpen, setHelpOpen] = useState(false);
   useEffect(() => {
-    try { localStorage.setItem('eqx_help_open', helpOpen ? '1' : '0'); } catch { /* ignore */ }
+    if (!helpOpen) return undefined;
+    const onKey = (e) => { if (e.key === 'Escape') setHelpOpen(false); };
+    window.addEventListener('keydown', onKey);
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      document.body.style.overflow = prevOverflow;
+    };
   }, [helpOpen]);
   const pollRef = useRef(null);
 
@@ -247,14 +251,12 @@ export default function EquityScore() {
             {marketOpen ? '● Market Open' : '● Market Closed'}
           </span>
           <button
-            onClick={() => setHelpOpen((v) => !v)}
-            className={`!py-1.5 !px-3 text-xs flex items-center gap-1.5 rounded-md border ${
-              helpOpen ? 'bg-brand-500/15 text-brand-300 border-brand-500/40'
-                       : 'btn-secondary'}`}
-            title="Show / hide the manual"
+            onClick={() => setHelpOpen(true)}
+            className="btn-secondary !py-1.5 !px-3 text-xs flex items-center gap-1.5"
+            title="Open the manual"
           >
             <HelpCircle className="w-3.5 h-3.5" />
-            {helpOpen ? 'Hide manual' : 'How to use'}
+            Manual
           </button>
           <button
             onClick={tickNow}
@@ -267,8 +269,8 @@ export default function EquityScore() {
         </div>
       </div>
 
-      {/* ── help / manual (collapsible, remembered) ─────────── */}
-      {helpOpen && <HelpPanel onClose={() => setHelpOpen(false)} />}
+      {/* ── manual drawer (right-side, opens on demand only) ─ */}
+      <HelpDrawer open={helpOpen} onClose={() => setHelpOpen(false)} />
 
       {err && (
         <div className="flex items-center gap-2 text-red-300 text-sm bg-red-500/10 border border-red-500/30 px-3 py-2 rounded">
@@ -506,19 +508,19 @@ export default function EquityScore() {
   );
 }
 
-function HelpPanel({ onClose }) {
-  const [open, setOpen] = useState({
-    what: true, read: true, components: false, how: false, notes: false, limits: false,
+function HelpDrawer({ open, onClose }) {
+  const [expanded, setExpanded] = useState({
+    what: true, read: false, components: false, how: false, notes: false, limits: false,
   });
-  const toggle = (k) => setOpen((o) => ({ ...o, [k]: !o[k] }));
+  const toggle = (k) => setExpanded((o) => ({ ...o, [k]: !o[k] }));
   const Section = ({ k, title, children }) => (
     <div className="border border-surface-3 rounded-md overflow-hidden">
       <button onClick={() => toggle(k)}
-              className="w-full flex items-center justify-between px-3 py-2 bg-surface-2 hover:bg-surface-3 text-sm font-semibold text-gray-200">
+              className="w-full flex items-center justify-between px-3 py-2 bg-surface-2 hover:bg-surface-3 text-sm font-semibold text-gray-200 transition-colors">
         <span>{title}</span>
-        {open[k] ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+        {expanded[k] ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
       </button>
-      {open[k] && <div className="px-4 py-3 text-xs text-gray-300 leading-relaxed">{children}</div>}
+      {expanded[k] && <div className="px-4 py-3 text-xs text-gray-300 leading-relaxed">{children}</div>}
     </div>
   );
   const COMPS = [
@@ -533,77 +535,114 @@ function HelpPanel({ onClose }) {
     { k: 'alpha_vs_nifty', w: 0.10, title: 'Alpha vs NIFTY',
       body: "Today's return minus (beta × NIFTY return). Positive alpha on a flat/down market day = relative strength, which often precedes follow-through. Beta is estimated from a 60-day daily regression." },
     { k: 'range_position', w: 0.10, title: 'Range position',
-      body: 'Where the price sits in today\'s high–low range. −1 at the low, +1 at the high, 0 at the midpoint. A stock closing at the top of its daily range is bullish; stuck at the bottom is bearish.' },
+      body: "Where the price sits in today's high–low range. −1 at the low, +1 at the high, 0 at the midpoint. A stock closing at the top of its daily range is bullish; stuck at the bottom is bearish." },
     { k: 'orderbook_imbalance', w: 0.10, title: 'Order-book imbalance',
       body: '(bid − ask) ÷ (bid + ask) over the first 5 depth levels. Who is leaning harder on the book right now. This is the only live-hours-only component — it drops out and reweights after close.' },
   ];
+  // Fixed overlay. Backdrop click + Escape (wired in parent) close it.
   return (
-    <div className="card p-4 border border-brand-500/30 bg-brand-500/5">
-      <div className="flex items-center justify-between mb-3">
-        <div className="flex items-center gap-2">
-          <BookOpen className="w-5 h-5 text-brand-400" />
-          <h3 className="font-semibold text-gray-100">Equity X-Ray — manual</h3>
+    <div
+      className={`fixed inset-0 z-50 transition-opacity duration-200 ${
+        open ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'}`}
+      aria-hidden={!open}
+    >
+      {/* Backdrop */}
+      <div
+        onClick={onClose}
+        className="absolute inset-0 bg-black/60 backdrop-blur-sm"
+      />
+      {/* Drawer */}
+      <aside
+        className={`absolute right-0 top-0 h-full w-full sm:w-[520px] max-w-[94vw]
+                    bg-surface-1 border-l border-surface-3 shadow-[0_0_40px_rgba(0,0,0,0.6)]
+                    flex flex-col transform transition-transform duration-250 ease-out
+                    ${open ? 'translate-x-0' : 'translate-x-full'}`}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Equity X-Ray manual"
+      >
+        {/* Drawer header */}
+        <div className="flex items-center justify-between px-5 py-3 border-b border-surface-3 bg-gradient-to-r from-brand-500/10 to-transparent">
+          <div className="flex items-center gap-2">
+            <BookOpen className="w-5 h-5 text-brand-400" />
+            <h3 className="font-semibold text-gray-100">Equity X-Ray — manual</h3>
+          </div>
+          <button
+            onClick={onClose}
+            className="p-1.5 rounded hover:bg-surface-3 text-gray-400 hover:text-white transition-colors"
+            title="Close (Esc)"
+            aria-label="Close manual"
+          >
+            <svg xmlns="http://www.w3.org/2000/svg" className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+              <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+            </svg>
+          </button>
         </div>
-        <button onClick={onClose} className="text-xs text-gray-400 hover:text-white">dismiss</button>
-      </div>
-      <div className="space-y-2">
-        <Section k="what" title="What this scorer is (and what it is NOT)">
-          <p className="mb-2"><strong>What it is:</strong> a single number per stock, from −100 to +100, that summarises seven independent signals of buying / selling pressure. The method is the same as the OI Lab's bias score — bounded, signed, weighted, averaged over whatever data is available.</p>
-          <p className="mb-2"><strong>What it is NOT:</strong> a buy / sell signal. Treat it as a <em>weather report</em>. A +40 says "the setup is strongly bullish right now across delivery, volume, trend, alpha, range and the book" — not "the stock will close up tomorrow."</p>
-          <p className="mb-0"><strong>Isolation:</strong> this module reads broker quotes and institutional data that the app already fetches, and writes only its own tables. Nothing in OI Lab, Scalper, Auto Trade, Gap+Score+ORB or any other strategy is affected.</p>
-        </Section>
-        <Section k="read" title="How to read the score & label">
-          <div className="grid grid-cols-5 gap-1 mb-2 text-center text-[10px] font-bold text-white">
-            <div className="py-1.5 rounded bg-red-800/70">Strong Bearish<br/>≤ −35</div>
-            <div className="py-1.5 rounded bg-amber-800/70">Bearish<br/>−35 … −12</div>
-            <div className="py-1.5 rounded bg-gray-700">Neutral<br/>−12 … +12</div>
-            <div className="py-1.5 rounded bg-emerald-800/70">Bullish<br/>+12 … +35</div>
-            <div className="py-1.5 rounded bg-emerald-900/80">Strong Bullish<br/>≥ +35</div>
-          </div>
-          <p>Thresholds are the same as the OI Lab bias score, so one mental model covers both scorers. A score only exists when at least one component had data; if everything was missing, you'll see "Unavailable" instead of a number — never a false zero.</p>
-        </Section>
-        <Section k="components" title="The seven components (click a card below to expand)">
-          <div className="space-y-1.5">
-            {COMPS.map((c) => (
-              <details key={c.k} className="bg-surface-1 border border-surface-3 rounded px-3 py-2">
-                <summary className="cursor-pointer flex items-center justify-between text-gray-200">
-                  <span><strong>{c.title}</strong></span>
-                  <span className="text-[10px] text-gray-500">weight {c.w.toFixed(2)}</span>
-                </summary>
-                <p className="mt-2 text-gray-400 text-[12px]">{c.body}</p>
-              </details>
-            ))}
-          </div>
-          <p className="mt-3 text-[11px] text-gray-500">
-            Components whose inputs are missing (no 20-day history yet, delivery not fetched, market closed → no book)
-            <em> skip cleanly</em>. The score is then averaged over the present weights only — never zero-filled.
-          </p>
-        </Section>
-        <Section k="how" title="How to use it in a trade decision">
-          <ol className="list-decimal ml-4 space-y-1.5">
-            <li><strong>Rank:</strong> sort your watchlist by score. The top 3 names are where pressure is most aligned bullish right now; investigate those first with your own chart + levels.</li>
-            <li><strong>Filter:</strong> only take your usual bullish setups on names with score ≥ +12; only shorts on ≤ −12. The score becomes a regime filter.</li>
-            <li><strong>Spot divergence:</strong> a score climbing all day on a name that hasn't moved yet is unusual. Falling score on a stock still going up is a warning.</li>
-            <li><strong>Click "Why?"</strong> on any row to see the component breakdown. The bar chart shows which signal is pushing the number which way.</li>
-          </ol>
-        </Section>
-        <Section k="notes" title="When scores appear (market hours, weekends, holidays)">
-          <ul className="list-disc ml-4 space-y-1.5">
-            <li><strong>During market hours (9:15–15:30 IST, Mon–Fri):</strong> the engine ticks every 60s (or whatever cadence you set). Scores update live.</li>
-            <li><strong>After close, same day:</strong> the engine ticks every 15 minutes so delivery data (which NSE publishes in the evening) and your last-known prices flow into a fresh EOD score.</li>
-            <li><strong>Weekends / market holidays:</strong> no fresh data to pull; the board shows the most recent score for each symbol, stamped <span className="font-mono text-amber-300">as of &lt;date&gt;</span> so there is never any confusion about freshness.</li>
-            <li><strong>Order-book imbalance</strong> is the only live-hours-only component. Outside market hours it is skipped and the score reweights over the remaining six.</li>
-          </ul>
-        </Section>
-        <Section k="limits" title="Limits & honest caveats">
-          <ul className="list-disc ml-4 space-y-1.5">
-            <li><strong>Needs 20 trading days of history</strong> per symbol before the EMA / rvol / beta components produce a value. Fresh additions may show "no data" on several components for the first week.</li>
-            <li><strong>Delivery data lags:</strong> NSE publishes the bhavcopy after close, so delivery-based figures only firm up in the evening.</li>
-            <li><strong>Institutional lists are quarterly</strong> in cadence — this component is a slow bias, not a fast signal.</li>
-            <li><strong>The score is not predictive on its own.</strong> Pair with your own setup, levels, and risk management. Never size a trade purely from the number.</li>
-          </ul>
-        </Section>
-      </div>
+        {/* Scrollable body */}
+        <div className="flex-1 overflow-y-auto px-5 py-4 space-y-2">
+          <Section k="what" title="What this scorer is (and what it is NOT)">
+            <p className="mb-2"><strong>What it is:</strong> a single number per stock, from −100 to +100, that summarises seven independent signals of buying / selling pressure. The method is the same as the OI Lab's bias score — bounded, signed, weighted, averaged over whatever data is available.</p>
+            <p className="mb-2"><strong>What it is NOT:</strong> a buy / sell signal. Treat it as a <em>weather report</em>. A +40 says "the setup is strongly bullish right now across delivery, volume, trend, alpha, range and the book" — not "the stock will close up tomorrow."</p>
+            <p className="mb-0"><strong>Isolation:</strong> this module reads broker quotes and institutional data that the app already fetches, and writes only its own tables. Nothing in OI Lab, Scalper, Auto Trade, Gap+Score+ORB or any other strategy is affected.</p>
+          </Section>
+          <Section k="read" title="How to read the score & label">
+            <div className="grid grid-cols-5 gap-1 mb-2 text-center text-[10px] font-bold text-white">
+              <div className="py-1.5 rounded bg-red-800/70">Strong<br/>Bearish<br/>≤ −35</div>
+              <div className="py-1.5 rounded bg-amber-800/70">Bearish<br/>−35 … −12</div>
+              <div className="py-1.5 rounded bg-gray-700">Neutral<br/>−12 … +12</div>
+              <div className="py-1.5 rounded bg-emerald-800/70">Bullish<br/>+12 … +35</div>
+              <div className="py-1.5 rounded bg-emerald-900/80">Strong<br/>Bullish<br/>≥ +35</div>
+            </div>
+            <p>Thresholds match the OI Lab bias score, so one mental model covers both scorers. A score only exists when at least one component had data; if everything was missing, you'll see "Unavailable" instead of a number — never a false zero.</p>
+          </Section>
+          <Section k="components" title="The seven components">
+            <div className="space-y-1.5">
+              {COMPS.map((c) => (
+                <details key={c.k} className="bg-surface-2 border border-surface-3 rounded px-3 py-2">
+                  <summary className="cursor-pointer flex items-center justify-between text-gray-200">
+                    <span><strong>{c.title}</strong></span>
+                    <span className="text-[10px] text-gray-500">weight {c.w.toFixed(2)}</span>
+                  </summary>
+                  <p className="mt-2 text-gray-400 text-[12px]">{c.body}</p>
+                </details>
+              ))}
+            </div>
+            <p className="mt-3 text-[11px] text-gray-500">
+              Components whose inputs are missing (no 20-day history yet, delivery not fetched, market closed → no book)
+              <em> skip cleanly</em>. The score is then averaged over the present weights only — never zero-filled.
+            </p>
+          </Section>
+          <Section k="how" title="How to use it in a trade decision">
+            <ol className="list-decimal ml-4 space-y-1.5">
+              <li><strong>Rank:</strong> sort your watchlist by score. The top 3 names are where pressure is most aligned bullish right now; investigate those first with your own chart + levels.</li>
+              <li><strong>Filter:</strong> only take your usual bullish setups on names with score ≥ +12; only shorts on ≤ −12. The score becomes a regime filter.</li>
+              <li><strong>Spot divergence:</strong> a score climbing all day on a name that hasn't moved yet is unusual. Falling score on a stock still going up is a warning.</li>
+              <li><strong>Click "Why?"</strong> on any row to see the component breakdown. The bar chart shows which signal is pushing the number which way.</li>
+            </ol>
+          </Section>
+          <Section k="notes" title="When scores appear (market hours, weekends, holidays)">
+            <ul className="list-disc ml-4 space-y-1.5">
+              <li><strong>Market hours (9:15–15:30 IST, Mon–Fri):</strong> the engine ticks every 60 s (or your chosen cadence). Scores update live.</li>
+              <li><strong>After close, same day:</strong> the engine ticks every 15 min so delivery data (NSE publishes bhavcopy in the evening) and last-known prices flow into a fresh EOD score.</li>
+              <li><strong>Weekends / market holidays:</strong> no fresh data; the board shows the most recent score for each symbol, stamped <span className="font-mono text-amber-300">as of &lt;date&gt;</span> so freshness is always clear.</li>
+              <li><strong>Order-book imbalance</strong> is the only live-hours-only component. Outside market hours it is skipped and the score reweights over the remaining six.</li>
+            </ul>
+          </Section>
+          <Section k="limits" title="Limits & honest caveats">
+            <ul className="list-disc ml-4 space-y-1.5">
+              <li><strong>Needs 20 trading days of history</strong> per symbol before the EMA / rvol / beta components produce a value. Fresh additions may show "no data" on several components for the first week.</li>
+              <li><strong>Delivery data lags:</strong> NSE publishes the bhavcopy after close, so delivery-based figures firm up only in the evening.</li>
+              <li><strong>Institutional lists are quarterly</strong> in cadence — this component is a slow bias, not a fast signal.</li>
+              <li><strong>The score is not predictive on its own.</strong> Pair with your own setup, levels, and risk management. Never size a trade purely from the number.</li>
+            </ul>
+          </Section>
+        </div>
+        {/* Drawer footer */}
+        <div className="px-5 py-3 border-t border-surface-3 flex items-center justify-between text-[11px] text-gray-500">
+          <span>Press <kbd className="px-1.5 py-0.5 rounded bg-surface-2 border border-surface-3 text-gray-300 font-mono">Esc</kbd> to close</span>
+          <button onClick={onClose} className="btn-secondary !py-1 !px-3 text-xs">Done</button>
+        </div>
+      </aside>
     </div>
   );
 }
