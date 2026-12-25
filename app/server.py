@@ -65,6 +65,7 @@ from app.routes.settings_routes import router as settings_router
 from app.routes.risk_routes import router as risk_router
 from app.routes.madhav_routes import router as madhav_router
 from app.routes.research_routes import router as research_router
+from app.routes.equity_score_routes import router as equity_score_router
 from core.logger import get_logger
 
 logger = get_logger("server")
@@ -368,6 +369,17 @@ def _run_strategies_for_user(uid: int):
             except Exception as exc:
                 print(f"[BG] Gap+Score+ORB error user {uid}: {exc}", flush=True)
 
+        # Equity X-Ray: per-stock bias score, 1-min cadence, live hours only.
+        # Self-rate-limited (default 60 s). Reads broker quotes + institutional_flow
+        # (read-only) + its own daily cache; writes only to its own tables. Does not
+        # touch any index strategy or the OI Lab.
+        if authenticated:
+            try:
+                from research.equity_score.service import ENGINE as _equity_score
+                _equity_score.tick(db, uid, broker)
+            except Exception as exc:
+                print(f"[BG] Equity X-Ray error user {uid}: {exc}", flush=True)
+
         # Flux Strategy Test Lab: live paper trading with the same engine the backtest uses.
         # Rate-limited inside (20s) and PAPER only — this module has no order path at all.
         if authenticated:
@@ -469,6 +481,7 @@ async def lifespan(app: FastAPI):
     try:
         from core.database import engine, Base
         from core import models  # noqa: F401 — registers all models
+        from research.equity_score import models as _eq_score_models  # noqa: F401
         Base.metadata.create_all(bind=engine)
         print("[LIFESPAN] Database tables verified / created.", flush=True)
         # create_all never ALTERs an existing table, so columns added to a model
@@ -638,6 +651,7 @@ app.include_router(settings_router, prefix="/api/settings", tags=["Settings"])
 app.include_router(risk_router, prefix="/api/risk", tags=["RiskFence"])
 app.include_router(madhav_router, prefix="/api/madhav", tags=["Madhav"])
 app.include_router(research_router, prefix="/api/research", tags=["Research"])
+app.include_router(equity_score_router, prefix="/api/equity-score", tags=["Equity-Score"])
 
 # ── Boot ID — changes every server restart → frontend forces re-login ──
 _BOOT_ID = uuid.uuid4().hex

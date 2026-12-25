@@ -869,6 +869,18 @@ export const api = {
   getStrategyTelegram: () => request('/settings/strategy-telegram'),
   saveStrategyTelegram: (partial) => request('/settings/strategy-telegram', { method: 'POST', body: JSON.stringify(partial || {}) }),
 
+  // Equity X-Ray — per-stock bias scorer. Isolated module, new endpoints only.
+  eqxMeta: () => request('/equity-score/meta'),
+  eqxWatchlist: () => request('/equity-score/watchlist'),
+  eqxWatchAdd: (body) => request('/equity-score/watchlist', { method: 'POST', body: JSON.stringify(body || {}) }),
+  eqxWatchDelete: (id) => request(`/equity-score/watchlist/${id}`, { method: 'DELETE' }),
+  eqxWatchToggle: (id, enabled) => request(`/equity-score/watchlist/${id}/toggle`, { method: 'POST', body: JSON.stringify({ enabled }) }),
+  eqxConfigGet: () => request('/equity-score/config'),
+  eqxConfigSave: (body) => request('/equity-score/config', { method: 'POST', body: JSON.stringify(body || {}) }),
+  eqxLatest: () => request('/equity-score/latest'),
+  eqxHistory: (symbol, day) => request(`/equity-score/history/${encodeURIComponent(symbol)}${day ? `?day=${encodeURIComponent(day)}` : ''}`),
+  eqxTickNow: () => request('/equity-score/tick', { method: 'POST' }),
+
   // Settings
   getSettings: () => request('/settings/'),
   updateSettings: (data) =>

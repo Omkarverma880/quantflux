@@ -1,0 +1,422 @@
+"""
+Equity X-Ray — the orchestrator.
+
+One public entry point for the background loop: ``tick(db, user_id, broker)``.
+It does the whole snapshot → score → persist dance for every enabled symbol in the
+user's watchlist, using exactly ONE batched broker.get_quote call per refresh.
+
+Also exposes:
+    watchlist_get / watchlist_add / watchlist_remove / watchlist_toggle
+    latest(user_id)              — latest score row per symbol for the dashboard
+    history(user_id, symbol)     — per-minute score history for a mini chart
+    config_get / config_save     — running flag + cadence, via StrategyConfig
+"""
+from __future__ import annotations
+
+import threading
+import time
+from copy import deepcopy
+from datetime import date, datetime, timedelta, timezone
+from typing import Optional
+
+from core.logger import get_logger
+from core.models import StrategyConfig
+
+from research.equity_score import components as COMP
+from research.equity_score.history import CACHE as HISTORY, NIFTY_TOKEN
+from research.equity_score.models import EquityScoreTick, EquityScoreWatchlist
+
+logger = get_logger("research.equity_score.service")
+
+CONFIG_NAME = "equity_score"
+IST = timezone(timedelta(hours=5, minutes=30))
+
+SESSION_OPEN_MIN = 9 * 60 + 15      # 09:15
+SESSION_CLOSE_MIN = 15 * 60 + 30    # 15:30
+
+DEFAULT_CONFIG = {
+    "running": True,
+    "cadence_s": 60,                # refresh every 60 seconds during market hours
+    "after_close_cadence_s": 900,   # one tick every 15 minutes after close so delivery updates land
+    "live_hours_only": False,       # allow EOD / weekend ticks (slow) so the dashboard is never blank
+}
+
+
+# ── IST helpers ──────────────────────────────────────────────────────
+def now_ist() -> datetime:
+    return datetime.now(IST).replace(tzinfo=None)
+
+
+def is_market_open(now: Optional[datetime] = None) -> bool:
+    now = now or now_ist()
+    if now.weekday() >= 5:
+        return False
+    m = now.hour * 60 + now.minute
+    return SESSION_OPEN_MIN <= m <= SESSION_CLOSE_MIN
+
+
+# ── config ───────────────────────────────────────────────────────────
+def config_get(db, user_id: int) -> dict:
+    row = (db.query(StrategyConfig)
+             .filter(StrategyConfig.user_id == user_id,
+                     StrategyConfig.strategy_name == CONFIG_NAME).first())
+    stored = (row.config or {}) if row else {}
+    return {**deepcopy(DEFAULT_CONFIG), **(stored or {})}
+
+
+def config_save(db, user_id: int, updates: dict) -> dict:
+    cur = config_get(db, user_id)
+    clean: dict = {}
+    if "running" in updates:
+        clean["running"] = bool(updates["running"])
+    if "cadence_s" in updates:
+        try:
+            n = int(updates["cadence_s"])
+            clean["cadence_s"] = max(30, min(n, 600))
+        except (TypeError, ValueError):
+            pass
+    if "after_close_cadence_s" in updates:
+        try:
+            n = int(updates["after_close_cadence_s"])
+            clean["after_close_cadence_s"] = max(60, min(n, 3600))
+        except (TypeError, ValueError):
+            pass
+    if "live_hours_only" in updates:
+        clean["live_hours_only"] = bool(updates["live_hours_only"])
+    merged = {**cur, **clean}
+    row = (db.query(StrategyConfig)
+             .filter(StrategyConfig.user_id == user_id,
+                     StrategyConfig.strategy_name == CONFIG_NAME).first())
+    if row is None:
+        db.add(StrategyConfig(user_id=user_id, strategy_name=CONFIG_NAME, config=merged))
+    else:
+        row.config = merged
+    db.commit()
+    return merged
+
+
+# ── watchlist ────────────────────────────────────────────────────────
+def watchlist_get(db, user_id: int) -> list[dict]:
+    rows = (db.query(EquityScoreWatchlist)
+              .filter(EquityScoreWatchlist.user_id == user_id)
+              .order_by(EquityScoreWatchlist.created_at.asc()).all())
+    return [{"id": r.id, "symbol": r.symbol, "exchange": r.exchange,
+             "display_name": r.display_name, "enabled": r.enabled,
+             "created_at": r.created_at.isoformat() if r.created_at else None}
+            for r in rows]
+
+
+def watchlist_add(db, user_id: int, symbol: str, exchange: str = "NSE",
+                  display_name: Optional[str] = None) -> dict:
+    sym = (symbol or "").strip().upper()
+    if not sym:
+        raise ValueError("Symbol is required")
+    exch = (exchange or "NSE").strip().upper()
+    existing = (db.query(EquityScoreWatchlist)
+                  .filter(EquityScoreWatchlist.user_id == user_id,
+                          EquityScoreWatchlist.symbol == sym,
+                          EquityScoreWatchlist.exchange == exch).first())
+    if existing is not None:
+        existing.enabled = True
+        if display_name:
+            existing.display_name = display_name
+        db.commit()
+        return {"id": existing.id, "symbol": existing.symbol, "exchange": existing.exchange,
+                "display_name": existing.display_name, "enabled": existing.enabled,
+                "created_at": existing.created_at.isoformat() if existing.created_at else None}
+    row = EquityScoreWatchlist(user_id=user_id, symbol=sym, exchange=exch,
+                               display_name=display_name, enabled=True)
+    db.add(row)
+    db.commit()
+    return {"id": row.id, "symbol": row.symbol, "exchange": row.exchange,
+            "display_name": row.display_name, "enabled": row.enabled,
+            "created_at": row.created_at.isoformat() if row.created_at else None}
+
+
+def watchlist_remove(db, user_id: int, entry_id: int) -> bool:
+    row = (db.query(EquityScoreWatchlist)
+             .filter(EquityScoreWatchlist.id == entry_id,
+                     EquityScoreWatchlist.user_id == user_id).first())
+    if row is None:
+        return False
+    db.delete(row)
+    db.commit()
+    return True
+
+
+def watchlist_toggle(db, user_id: int, entry_id: int, enabled: bool) -> Optional[dict]:
+    row = (db.query(EquityScoreWatchlist)
+             .filter(EquityScoreWatchlist.id == entry_id,
+                     EquityScoreWatchlist.user_id == user_id).first())
+    if row is None:
+        return None
+    row.enabled = bool(enabled)
+    db.commit()
+    return {"id": row.id, "symbol": row.symbol, "exchange": row.exchange,
+            "display_name": row.display_name, "enabled": row.enabled}
+
+
+# ── reads ────────────────────────────────────────────────────────────
+def latest(db, user_id: int) -> dict:
+    """Latest score row per symbol on this user's watchlist.
+
+    On a trading day with ticks, returns today's most recent. On a holiday / weekend
+    / before the first tick, falls back to each symbol's most recent score ever —
+    clearly stamped with its trading_date so the UI can show "as of DD Mon" rather
+    than empty rows.
+    """
+    today = now_ist().date()
+    wl = watchlist_get(db, user_id)
+    symbols = [w["symbol"] for w in wl if w["enabled"]]
+    if not symbols:
+        return {"status": "ok", "trading_date": today.isoformat(),
+                "market_open": is_market_open(), "rows": []}
+    # Per-symbol most-recent across ALL dates. Equivalent to a window function via
+    # two passes in Python — the watchlist is small (<= ~500) so this is cheap.
+    rows = (db.query(EquityScoreTick)
+              .filter(EquityScoreTick.user_id == user_id,
+                      EquityScoreTick.symbol.in_(symbols))
+              .order_by(EquityScoreTick.symbol.asc(),
+                        EquityScoreTick.trading_date.desc(),
+                        EquityScoreTick.minute.desc()).all())
+    by_sym: dict[str, dict] = {}
+    for r in rows:
+        if r.symbol in by_sym:
+            continue
+        by_sym[r.symbol] = _row_to_dict(r)
+    out = []
+    for w in wl:
+        if w["symbol"] in by_sym:
+            row = by_sym[w["symbol"]]
+            is_stale = row.get("trading_date") != today.isoformat()
+            out.append({**row, "display_name": w["display_name"],
+                        "enabled": w["enabled"], "stale": is_stale})
+        else:
+            out.append({"symbol": w["symbol"], "exchange": w["exchange"],
+                        "display_name": w["display_name"], "enabled": w["enabled"],
+                        "score": None, "label": "Unavailable", "last_price": None,
+                        "day_change_pct": None, "minute": None,
+                        "trading_date": today.isoformat(), "components": [],
+                        "stale": False})
+    return {"status": "ok", "trading_date": today.isoformat(),
+            "market_open": is_market_open(), "rows": out}
+
+
+def history(db, user_id: int, symbol: str, day: Optional[date] = None) -> dict:
+    day = day or now_ist().date()
+    rows = (db.query(EquityScoreTick)
+              .filter(EquityScoreTick.user_id == user_id,
+                      EquityScoreTick.symbol == symbol.upper(),
+                      EquityScoreTick.trading_date == day)
+              .order_by(EquityScoreTick.minute.asc()).all())
+    return {"status": "ok", "symbol": symbol.upper(),
+            "trading_date": day.isoformat(),
+            "rows": [_row_to_dict(r) for r in rows]}
+
+
+def _row_to_dict(r: EquityScoreTick) -> dict:
+    return {
+        "symbol": r.symbol, "exchange": r.exchange,
+        "trading_date": r.trading_date.isoformat() if r.trading_date else None,
+        "minute": r.minute,
+        "time": f"{(r.minute or 0) // 60:02d}:{(r.minute or 0) % 60:02d}",
+        "score": r.score, "label": r.label,
+        "last_price": r.last_price, "day_change_pct": r.day_change_pct,
+        "components": r.components or [],
+    }
+
+
+# ── the tick itself ──────────────────────────────────────────────────
+_last_user_minute: dict[int, int] = {}
+_user_last_tick: dict[int, float] = {}
+_tick_lock = threading.Lock()
+
+
+def _institutional_labels() -> dict[str, str]:
+    """Pull the current FII / MF raised vs cut labels per symbol from the
+    institutional_flow cache. Returns {symbol_upper: "raised"|"cut"}. Empty if
+    the lists aren't available — the footprint component then simply drops out."""
+    out: dict[str, str] = {}
+    try:
+        from research.institutional_flow import sources as SRC
+    except Exception:
+        return out
+    for kind in ("fii_bought", "fii_sold", "mf_bought", "mf_sold"):
+        try:
+            data = SRC.fetch_et_list(kind) if hasattr(SRC, "fetch_et_list") else None
+        except Exception:
+            data = None
+        if not data or not data.get("available"):
+            continue
+        label = "raised" if kind.endswith("_bought") else "cut"
+        for r in data.get("rows") or []:
+            sym = (r.get("tradingsymbol") or r.get("symbol") or "").strip().upper()
+            if sym and sym not in out:   # first mention wins — no flip-flopping
+                out[sym] = label
+    return out
+
+
+def tick(db, user_id: int, broker) -> dict:
+    """One refresh cycle. Rate-limited per user and per minute.
+
+    Steps:
+        1. Load config — exit if not running.
+        2. Enforce cadence (default 60 s) and live-hours-only flag.
+        3. One batched broker.get_quote for every enabled watchlist symbol + NIFTY.
+        4. For each symbol: assemble snap, read daily cache (lazy fill), score, persist.
+    """
+    now = now_ist()
+    cfg = config_get(db, user_id)
+    if not cfg.get("running"):
+        return {"ok": True, "status": "paused"}
+
+    market_open = is_market_open(now)
+
+    # Rate-limit — live cadence during market hours, slow cadence after close so
+    # the dashboard still gets a fresh EOD read when delivery data updates in the
+    # evening, without hammering the broker when nothing is changing.
+    live_gap = float(cfg.get("cadence_s") or 60)
+    slow_gap = float(cfg.get("after_close_cadence_s") or 900)
+    gap = live_gap if market_open else slow_gap
+    now_s = time.time()
+    with _tick_lock:
+        last = _user_last_tick.get(user_id, 0.0)
+        if (now_s - last) < max(10.0, gap - 2.0):
+            return {"ok": True, "status": "rate_limited"}
+        _user_last_tick[user_id] = now_s
+
+    # Legacy escape hatch: a user can still opt-in to "only run while the market is open"
+    # (default is OFF — we want scores visible after close too).
+    if cfg.get("live_hours_only", False) and not market_open:
+        return {"ok": True, "status": "closed", "minute": now.hour * 60 + now.minute}
+
+    wl = [w for w in watchlist_get(db, user_id) if w["enabled"]]
+    if not wl:
+        return {"ok": True, "status": "empty_watchlist"}
+
+    minute_now = now.hour * 60 + now.minute
+    day = now.date()
+
+    # one quote call for everyone + NIFTY
+    instruments: list[str] = []
+    for w in wl:
+        instruments.append(f"{w['exchange']}:{w['symbol']}")
+    nifty_key = "NSE:NIFTY 50"
+    instruments.append(nifty_key)
+
+    quotes = {}
+    if broker is not None:
+        try:
+            quotes = broker.get_quote(instruments) or {}
+        except Exception as exc:
+            logger.debug("get_quote failed: %s", exc)
+            quotes = {}
+
+    nifty_q = quotes.get(nifty_key) or {}
+    nifty_snap = _snap_from_quote(nifty_q)
+    inst_labels = _institutional_labels()
+
+    results = []
+    saved = 0
+    for w in wl:
+        key = f"{w['exchange']}:{w['symbol']}"
+        q = quotes.get(key) or {}
+        snap = _snap_from_quote(q)
+        daily = HISTORY.get(broker, w["exchange"], w["symbol"], day,
+                            inst_label=inst_labels.get(w["symbol"].upper()))
+        res = COMP.compute(snap, daily, nifty_snap, market_open=market_open)
+        row_dict = {
+            "symbol": w["symbol"], "exchange": w["exchange"],
+            "score": res["score"], "label": res["label"],
+            "last_price": snap.get("last_price"),
+            "day_change_pct": snap.get("day_change_pct"),
+            "minute": minute_now, "components": res["components"],
+        }
+        results.append(row_dict)
+        if res["score"] is not None:
+            try:
+                _upsert_tick(db, user_id, w, day, minute_now, snap, res)
+                saved += 1
+            except Exception as exc:
+                db.rollback()
+                logger.debug("tick persist failed for %s: %s", w["symbol"], exc)
+
+    with _tick_lock:
+        _last_user_minute[user_id] = minute_now
+
+    return {"ok": True, "status": "ticked", "minute": minute_now,
+            "saved": saved, "count": len(results), "results": results}
+
+
+def _snap_from_quote(q: dict) -> dict:
+    """Normalise a kite quote dict into the shape the components expect."""
+    if not q:
+        return {}
+    ohlc = q.get("ohlc") or {}
+    ltp = q.get("last_price")
+    try:
+        ltp = float(ltp) if ltp is not None else None
+    except (TypeError, ValueError):
+        ltp = None
+    close_prev = ohlc.get("close")
+    change_pct = None
+    if ltp is not None and close_prev is not None and close_prev != 0:
+        change_pct = round((ltp - float(close_prev)) / float(close_prev) * 100.0, 2)
+    return {
+        "last_price": ltp,
+        "day_open": ohlc.get("open"),
+        "day_high": ohlc.get("high"),
+        "day_low": ohlc.get("low"),
+        "day_prev_close": ohlc.get("close"),
+        "volume": q.get("volume"),
+        "day_change_pct": change_pct,
+        "depth": q.get("depth") or {},
+    }
+
+
+def _upsert_tick(db, user_id: int, w: dict, day: date, minute: int,
+                 snap: dict, res: dict) -> None:
+    from sqlalchemy.exc import IntegrityError
+    existing = (db.query(EquityScoreTick)
+                  .filter(EquityScoreTick.user_id == user_id,
+                          EquityScoreTick.symbol == w["symbol"],
+                          EquityScoreTick.trading_date == day,
+                          EquityScoreTick.minute == minute).first())
+    if existing is not None:
+        existing.score = res["score"]
+        existing.label = res["label"]
+        existing.last_price = snap.get("last_price")
+        existing.day_change_pct = snap.get("day_change_pct")
+        existing.components = res["components"]
+        db.commit()
+        return
+    row = EquityScoreTick(
+        user_id=user_id, symbol=w["symbol"], exchange=w["exchange"],
+        trading_date=day, minute=minute,
+        score=res["score"], label=res["label"],
+        last_price=snap.get("last_price"),
+        day_change_pct=snap.get("day_change_pct"),
+        components=res["components"],
+    )
+    db.add(row)
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+
+
+# singleton for server.py
+class _Engine:
+    def tick(self, db, user_id: int, broker) -> dict:
+        try:
+            return tick(db, user_id, broker)
+        except Exception as exc:
+            logger.error("equity_score tick failed for user %s: %s", user_id, exc)
+            try:
+                db.rollback()
+            except Exception:
+                pass
+            return {"ok": False, "error": str(exc)[:200]}
+
+
+ENGINE = _Engine()

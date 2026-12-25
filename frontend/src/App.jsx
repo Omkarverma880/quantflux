@@ -56,6 +56,7 @@ import AnchoredVwap from './pages/index/AnchoredVwap';
 import CalendarRatio from './pages/index/CalendarRatio';
 import DataIngestion from './pages/DataIngestion';
 import EquityPMVwapHolding from './pages/equity/PMVwapHolding';
+import EquityXRay from './pages/equity/EquityScore';
 
 export default function App() {
   const { isAuthenticated } = useAuth();
@@ -112,6 +113,7 @@ export default function App() {
           <Route path="equity-strategy/fourth-candle" element={<FourthCandle />} />
           <Route path="equity-strategy/fourth-candle-cash" element={<FourthCandleEquity />} />
           <Route path="equity-strategy/hammer-breakout" element={<HammerBreakout />} />
+          <Route path="equity-strategy/equity-xray" element={<EquityXRay />} />
           <Route path="equity-strategy/hunter" element={<Hunter />} />
           <Route path="equity-strategy/workspace" element={<Navigate to="/equity-strategy/hunter" replace />} />
           <Route path="equity-strategy/my-workspace" element={<MyEquityWorkspace />} />
