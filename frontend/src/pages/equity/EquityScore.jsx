@@ -76,7 +76,6 @@ export default function EquityScore() {
   }, [helpOpen]);
   const pollRef = useRef(null);
   const fastPollRef = useRef(null);         // short-lived aggressive poll after Add
-  const [tapeOpen, setTapeOpen] = useState(false);
   const [pinPrompt, setPinPrompt] = useState(null);     // {mode:'lock'|'unlock', onSubmit}
   const [activeTab, setActiveTab] = useState('board'); // 'board' | 'tape' | 'auto'
 
@@ -333,14 +332,6 @@ export default function EquityScore() {
             {marketOpen ? '● Market Open' : '● Market Closed'}
           </span>
           <button
-            onClick={() => setTapeOpen(true)}
-            className="btn-secondary !py-1.5 !px-3 text-xs flex items-center gap-1.5"
-            title="Bias tape — stored history (OI Lab style)"
-          >
-            <Database className="w-3.5 h-3.5" />
-            Tape
-          </button>
-          <button
             onClick={() => setHelpOpen(true)}
             className="btn-secondary !py-1.5 !px-3 text-xs flex items-center gap-1.5"
             title="Open the manual"
@@ -361,7 +352,6 @@ export default function EquityScore() {
 
       {/* ── manual drawer (right-side, opens on demand only) ─ */}
       <HelpDrawer open={helpOpen} onClose={() => setHelpOpen(false)} />
-      <TapeDrawer open={tapeOpen} onClose={() => setTapeOpen(false)} rows={rows} />
       {pinPrompt && (
         <PinPrompt
           title={pinPrompt.title}
@@ -1431,53 +1421,155 @@ function TapeChart({ rows }) {
 
 function BiasTapeTab({ rows, tradingDate }) {
   const [sym, setSym] = useState(() => (rows[0]?.symbol || ''));
-  const [day, setDay] = useState(() => tradingDate || todayIso());
+  const [dateFrom, setDateFrom] = useState(() => tradingDate || todayIso());
+  const [dateTo, setDateTo] = useState(() => tradingDate || todayIso());
   const [tf, setTf] = useState(5);
   const [stats, setStats] = useState(null);
   const [series, setSeries] = useState(null);
+  const [tapeStats, setTapeStats] = useState(null);
   const [loading, setLoading] = useState(false);
   const [availableDates, setAvailableDates] = useState([]);
+  const [downloading, setDownloading] = useState('');
+  const [msg, setMsg] = useState('');
+  const [err, setErr] = useState('');
+  // multi-symbol picker (for the "CSV · picked" action)
+  const [pickOpen, setPickOpen] = useState(false);
+  const [pickedSyms, setPickedSyms] = useState(() => new Set());
+  // tape maintenance
+  const [confirmClear, setConfirmClear] = useState(false);
+  const [clearing, setClearing] = useState(false);
+
+  const flash = (m) => { setMsg(m); setTimeout(()=>setMsg(''), 2500); };
+  const fail  = (m) => { setErr(m); setTimeout(()=>setErr(''), 5000); };
 
   useEffect(() => { if (!sym && rows[0]) setSym(rows[0].symbol); }, [rows, sym]);
+
+  const refreshStats = useCallback(() => {
+    api.eqxTapeStats().then((r) => r.status === 'ok' && setTapeStats(r)).catch(() => {});
+  }, []);
+  useEffect(() => { refreshStats(); }, [refreshStats]);
 
   useEffect(() => {
     if (!sym) return undefined;
     api.eqxTapeDates(sym).then((r) => {
       if (r.status === 'ok') {
         setAvailableDates(r.dates || []);
-        if (r.dates?.length && !r.dates.includes(day)) setDay(r.dates[0]);
+        if (r.dates?.length && !r.dates.includes(dateTo)) {
+          setDateFrom(r.dates[0]); setDateTo(r.dates[0]);
+        }
       }
     }).catch(() => {});
     return undefined;
   }, [sym]);  // eslint-disable-line
 
-  useEffect(() => {
-    if (!sym || !day) { setStats(null); setSeries(null); return undefined; }
-    setLoading(true);
+  const reloadSeries = useCallback((silent = false) => {
+    if (!sym || !dateFrom || !dateTo) { setStats(null); setSeries(null); return; }
+    if (!silent) setLoading(true);
     Promise.all([
-      api.eqxTapeSessionStats(sym, day),
-      api.eqxTapeSeries({ symbol: sym, date_from: day, date_to: day, timeframe_min: tf }),
+      api.eqxTapeSessionStats(sym, dateTo),
+      api.eqxTapeSeries({ symbol: sym, date_from: dateFrom, date_to: dateTo, timeframe_min: tf }),
     ]).then(([s, se]) => {
       if (s.status === 'ok') setStats(s);
       if (se.status === 'ok') setSeries(se);
-    }).catch(() => {}).finally(() => setLoading(false));
-    return undefined;
-  }, [sym, day, tf]);
+    }).catch(() => {}).finally(() => { if (!silent) setLoading(false); });
+  }, [sym, dateFrom, dateTo, tf]);
+
+  useEffect(() => { reloadSeries(false); }, [reloadSeries]);
+
+  // Live polling — only when viewing today's session, so we don't hammer the
+  // server for a static past-day read. Mirrors the OI Lab bias-tape pattern
+  // ("while the market is recording, keep the latest session moving").
+  useEffect(() => {
+    const today = todayIso();
+    if (!sym || dateTo !== today) return undefined;
+    const t = setInterval(() => reloadSeries(true), 60000);
+    return () => clearInterval(t);
+  }, [sym, dateTo, reloadSeries]);
 
   const bars = series?.bars || [];
   const st = stats?.stats;
-  const csvUrl = sym ? api.eqxTapeExportUrl({ symbol: sym, date_from: day, date_to: day }) : '#';
+
+  const dl = async (which) => {
+    setDownloading(which);
+    try {
+      if (which === 'single') {
+        if (!sym) { fail('Pick a symbol first'); return; }
+        await api.eqxTapeDownloadCsv(
+          { symbol: sym, date_from: dateFrom, date_to: dateTo },
+          `equity_xray_${sym}_${dateFrom}_to_${dateTo}.csv`);
+      } else if (which === 'picked') {
+        const list = Array.from(pickedSyms);
+        if (list.length === 0) { fail('Pick at least one symbol'); return; }
+        await api.eqxTapeDownloadCsv(
+          { symbols: list.join(','), date_from: dateFrom, date_to: dateTo },
+          `equity_xray_${list.length}syms_${dateFrom}_to_${dateTo}.csv`);
+        setPickOpen(false);
+      } else if (which === 'all') {
+        await api.eqxTapeDownloadCsv(
+          { date_from: dateFrom, date_to: dateTo },
+          `equity_xray_all_${dateFrom}_to_${dateTo}.csv`);
+      }
+      flash('Downloaded');
+    } catch (e) {
+      fail(`Download failed: ${e.message || e}`);
+    } finally {
+      setDownloading('');
+    }
+  };
+
+  const togglePick = (s) => setPickedSyms((p) => {
+    const next = new Set(p);
+    if (next.has(s)) next.delete(s); else next.add(s);
+    return next;
+  });
+  const pickAll = () => setPickedSyms(new Set(rows.map((r) => r.symbol)));
+  const pickNone = () => setPickedSyms(new Set());
+
+  const applyRange = (preset) => {
+    if (preset === 'today')  { setDateFrom(todayIso());    setDateTo(todayIso()); }
+    if (preset === '7d')     { setDateFrom(daysAgoIso(7));  setDateTo(todayIso()); }
+    if (preset === '30d')    { setDateFrom(daysAgoIso(30)); setDateTo(todayIso()); }
+    if (preset === 'all' && availableDates.length) {
+      setDateFrom(availableDates[availableDates.length - 1]);
+      setDateTo(availableDates[0]);
+    }
+  };
+
+  const doClear = async (opts = {}) => {
+    setClearing(true);
+    try {
+      const r = await api.eqxTapeClear({ confirm: true, ...opts });
+      if (r.status === 'ok') {
+        refreshStats();
+        setSeries(null); setStats(null);
+        setConfirmClear(false);
+        flash(`Cleared ${r.deleted || 0} ticks`);
+      }
+    } catch (e) { fail(e.message); }
+    finally { setClearing(false); }
+  };
 
   return (
     <div className="space-y-4">
+      {err && <div className="text-red-300 text-sm bg-red-500/10 border border-red-500/30 px-3 py-2 rounded">{err}</div>}
+      {msg && <div className="text-emerald-300 text-sm bg-emerald-500/10 border border-emerald-500/30 px-3 py-2 rounded">{msg}</div>}
+
       {/* Controls */}
       <div className="card p-4">
-        <div className="flex items-center gap-2 mb-2">
-          <Database className="w-4 h-4 text-brand-400" />
-          <span className="font-semibold text-gray-100 text-sm">Bias Tape · export history</span>
-          <span className="text-[11px] text-gray-500 ml-1">raw per-minute score ticks for any symbol, any day you have on tape</span>
+        <div className="flex items-center justify-between mb-2">
+          <div className="flex items-center gap-2">
+            <Database className="w-4 h-4 text-brand-400" />
+            <span className="font-semibold text-gray-100 text-sm">Bias Tape · export history</span>
+          </div>
+          {tapeStats && (
+            <span className="text-[10.5px] text-gray-500 font-mono">
+              {(tapeStats.ticks || 0).toLocaleString()} ticks · {tapeStats.symbols || 0} symbols
+              {tapeStats.earliest && tapeStats.latest && ` · ${tapeStats.earliest} → ${tapeStats.latest}`}
+            </span>
+          )}
         </div>
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-2 mt-2">
+
+        <div className="grid grid-cols-2 md:grid-cols-5 gap-2 mt-2">
           <div>
             <label className="text-[10px] text-gray-500 uppercase tracking-wider">Symbol</label>
             <select value={sym} onChange={(e) => setSym(e.target.value)}
@@ -1491,12 +1583,16 @@ function BiasTapeTab({ rows, tradingDate }) {
             </select>
           </div>
           <div>
-            <label className="text-[10px] text-gray-500 uppercase tracking-wider">Session</label>
-            <select value={day} onChange={(e) => setDay(e.target.value)}
-                    className="input-field !py-1.5 text-sm w-full mt-0.5">
-              {availableDates.length === 0 && <option value={day}>{day || '—'}</option>}
-              {availableDates.map((d) => <option key={d} value={d}>{d}</option>)}
-            </select>
+            <label className="text-[10px] text-gray-500 uppercase tracking-wider">From</label>
+            <input type="date" value={dateFrom} max={dateTo}
+                   onChange={(e) => setDateFrom(e.target.value)}
+                   className="input-field !py-1.5 text-sm w-full mt-0.5" />
+          </div>
+          <div>
+            <label className="text-[10px] text-gray-500 uppercase tracking-wider">To</label>
+            <input type="date" value={dateTo} min={dateFrom}
+                   onChange={(e) => setDateTo(e.target.value)}
+                   className="input-field !py-1.5 text-sm w-full mt-0.5" />
           </div>
           <div>
             <label className="text-[10px] text-gray-500 uppercase tracking-wider">Timeframe</label>
@@ -1512,12 +1608,84 @@ function BiasTapeTab({ rows, tradingDate }) {
               ))}
             </div>
           </div>
-          <div className="flex items-end gap-2">
-            <a href={csvUrl} target="_blank" rel="noopener noreferrer"
-               className="flex-1 text-center text-[11.5px] py-1.5 rounded border bg-brand-500/10 hover:bg-brand-500/20 border-brand-500/40 text-brand-200 flex items-center justify-center gap-1.5">
-              <Download className="w-3.5 h-3.5" /> CSV
-            </a>
+          <div>
+            <label className="text-[10px] text-gray-500 uppercase tracking-wider">Quick range</label>
+            <div className="flex flex-wrap gap-1 mt-0.5">
+              {[['today','Today'],['7d','7d'],['30d','30d'],['all','All']].map(([k,l]) => (
+                <button key={k} onClick={() => applyRange(k)}
+                        className="text-[10.5px] px-2 py-1 rounded border bg-surface-2 hover:bg-surface-3 border-surface-3 text-gray-300">
+                  {l}
+                </button>
+              ))}
+            </div>
           </div>
+        </div>
+
+        {/* Download row */}
+        <div className="flex flex-wrap items-center gap-2 mt-3 pt-3 border-t border-surface-3/60">
+          <span className="text-[10px] text-gray-500 uppercase tracking-wider mr-1">Download CSV</span>
+          <button onClick={() => dl('single')} disabled={!sym || downloading !== ''}
+                  title="Current symbol in the selected date range"
+                  className="text-[11.5px] px-2.5 py-1 rounded border bg-brand-500/10 hover:bg-brand-500/20 border-brand-500/40 text-brand-200 flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed">
+            {downloading === 'single' ? <Loader2 className="w-3 h-3 animate-spin"/> : <Download className="w-3 h-3" />}
+            {sym || '—'}
+          </button>
+          <div className="relative">
+            <button onClick={() => setPickOpen((v) => !v)} disabled={downloading !== ''}
+                    title="Pick multiple symbols"
+                    className={`text-[11.5px] px-2.5 py-1 rounded border flex items-center gap-1.5 ${
+                      pickedSyms.size > 0
+                        ? 'bg-brand-500/15 border-brand-500/40 text-brand-200'
+                        : 'bg-surface-2 hover:bg-surface-3 border-surface-3 text-gray-300'}`}>
+              <Download className="w-3 h-3" />
+              Pick{pickedSyms.size ? ` (${pickedSyms.size})` : '…'}
+              <ChevronDown className="w-3 h-3" />
+            </button>
+            {pickOpen && (
+              <div className="absolute left-0 top-full mt-1 z-20 w-72 bg-surface-1 border border-surface-3 rounded-md shadow-xl p-2">
+                <div className="flex items-center justify-between px-1 pb-1.5 mb-1 border-b border-surface-3">
+                  <span className="text-[10px] text-gray-500 uppercase tracking-wider">Pick symbols</span>
+                  <div className="flex items-center gap-2 text-[10.5px]">
+                    <button onClick={pickAll} className="text-brand-300 hover:text-brand-200">All</button>
+                    <button onClick={pickNone} className="text-gray-500 hover:text-gray-300">Clear</button>
+                  </div>
+                </div>
+                <div className="max-h-56 overflow-y-auto space-y-0.5 pr-1">
+                  {rows.length === 0 ? (
+                    <p className="text-[11px] text-gray-500 italic px-1 py-2">(watchlist is empty)</p>
+                  ) : rows.map((r) => (
+                    <label key={r.symbol}
+                           className="flex items-center gap-2 text-[11.5px] px-2 py-1 rounded hover:bg-surface-2 cursor-pointer">
+                      <input type="checkbox" checked={pickedSyms.has(r.symbol)}
+                             onChange={() => togglePick(r.symbol)} className="accent-brand-500" />
+                      <span className="font-mono font-semibold text-gray-100">{r.symbol}</span>
+                      {r.display_name && <span className="text-gray-500 truncate flex-1">· {r.display_name}</span>}
+                    </label>
+                  ))}
+                </div>
+                <div className="flex items-center justify-between pt-2 mt-2 border-t border-surface-3">
+                  <span className="text-[10.5px] text-gray-500">{pickedSyms.size} selected</span>
+                  <div className="flex gap-1">
+                    <button onClick={() => setPickOpen(false)}
+                            className="btn-secondary !py-1 !px-2 text-[10.5px]">Cancel</button>
+                    <button onClick={() => dl('picked')} disabled={pickedSyms.size === 0 || downloading !== ''}
+                            className="btn-primary !py-1 !px-2 text-[10.5px] flex items-center gap-1 disabled:opacity-40 disabled:cursor-not-allowed">
+                      {downloading === 'picked' ? <Loader2 className="w-3 h-3 animate-spin"/> : <Download className="w-3 h-3" />}
+                      Download
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+          <button onClick={() => dl('all')} disabled={downloading !== ''}
+                  title="Every symbol in your tape across the selected date range"
+                  className="text-[11.5px] px-2.5 py-1 rounded border bg-surface-2 hover:bg-surface-3 border-surface-3 text-gray-300 flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed">
+            {downloading === 'all' ? <Loader2 className="w-3 h-3 animate-spin"/> : <Download className="w-3 h-3" />}
+            All symbols
+          </button>
+          <div className="flex-1" />
+          <span className="text-[10px] text-gray-600">raw per-minute score ticks with every component value</span>
         </div>
       </div>
 
@@ -1557,6 +1725,44 @@ function BiasTapeTab({ rows, tradingDate }) {
       <div className="card p-3">
         <div className="text-[11px] text-gray-400 mb-2">Every bar · {bars.length} rows</div>
         {bars.length > 0 && <TapeTable rows={bars} />}
+      </div>
+
+      {/* Maintenance */}
+      <div className="card p-3">
+        <div className="text-[10px] text-gray-500 uppercase tracking-wider mb-2">Maintenance</div>
+        {!confirmClear ? (
+          <div className="flex items-center gap-2 flex-wrap">
+            <button onClick={() => setConfirmClear(true)}
+                    className="btn-secondary !py-1 !px-2.5 text-xs flex items-center gap-1.5">
+              <Trash2 className="w-3 h-3" /> Clear entire tape…
+            </button>
+            {sym && (
+              <button onClick={() => doClear({ symbol: sym })} disabled={clearing}
+                      className="text-[10.5px] text-gray-400 hover:text-red-400 underline">
+                or clear only {sym}'s tape
+              </button>
+            )}
+            <div className="flex-1" />
+            <span className="text-[10px] text-gray-600">
+              History is kept until you manually clear it — even if you remove a symbol from the watchlist.
+            </span>
+          </div>
+        ) : (
+          <div className="rounded-md border border-red-500/40 bg-red-500/5 p-2.5">
+            <p className="text-xs text-red-200 mb-2">
+              Delete <strong>all {(tapeStats?.ticks ?? '…').toLocaleString?.() || tapeStats?.ticks}</strong> stored ticks? This cannot be undone.
+            </p>
+            <div className="flex gap-2">
+              <button onClick={() => doClear()} disabled={clearing}
+                      className="btn-primary !bg-red-600 hover:!bg-red-700 !py-1 !px-2.5 text-xs flex items-center gap-1.5">
+                {clearing ? <Loader2 className="w-3 h-3 animate-spin" /> : <Trash2 className="w-3 h-3" />}
+                Yes, delete everything
+              </button>
+              <button onClick={() => setConfirmClear(false)} disabled={clearing}
+                      className="btn-secondary !py-1 !px-2.5 text-xs">Cancel</button>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

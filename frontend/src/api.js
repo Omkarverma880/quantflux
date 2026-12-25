@@ -886,6 +886,20 @@ export const api = {
   eqxTapeClear: (body) => request('/equity-score/tape/clear', { method: 'POST', body: JSON.stringify(body || { confirm: true }) }),
   eqxTapeSeries: (params) => request(`/equity-score/tape/series?${new URLSearchParams(params || {})}`),
   eqxTapeExportUrl: (params) => `${BASE}/equity-score/tape/export.csv?${new URLSearchParams(params || {})}`,
+  // Authenticated CSV download — fetches the blob with the bearer token, then
+  // triggers a browser save. window.open() can't send headers, hence this helper.
+  eqxTapeDownloadCsv: async (params, filename) => {
+    const url = `/equity-score/tape/export.csv?${new URLSearchParams(params || {})}`;
+    const blob = await requestBlob(url);
+    const href = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = href;
+    a.download = filename || `equity_xray_tape.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(href), 1500);
+  },
   eqxWatchLock: (pin) => request('/equity-score/watchlist/lock', { method: 'POST', body: JSON.stringify({ pin }) }),
   eqxWatchUnlock: (pin) => request('/equity-score/watchlist/unlock', { method: 'POST', body: JSON.stringify({ pin }) }),
   eqxWatchChangePin: (oldPin, newPin) => request('/equity-score/watchlist/change-pin', { method: 'POST', body: JSON.stringify({ old_pin: oldPin, new_pin: newPin }) }),
