@@ -36,9 +36,15 @@ DEFAULT_CONFIG = {
     "max_open_per_symbol": 1,
     "max_open_total": 10,              # safety cap across the whole watchlist
 
-    # Live-mode default (per-stock lives in equity_auto_symbol_pref)
-    "product": "MIS",                  # MIS intraday — cash equity
+    # Zerodha product type for cash equity:
+    #   MIS  — Margin Intraday Square-off (auto-closed by broker by ~15:20)
+    #   CNC  — Cash and Carry (delivery, held overnight)
+    # Per-stock live flag still lives in equity_auto_symbol_pref.
+    "product": "MIS",
 }
+
+
+VALID_PRODUCTS = ("MIS", "CNC")
 
 
 def load(db, user_id: int) -> dict:
@@ -104,6 +110,10 @@ def save(db, user_id: int, updates: dict) -> dict:
         v = _int(updates["max_open_total"])
         if v is not None and 1 <= v <= 50:
             clean["max_open_total"] = v
+    if "product" in updates:
+        p = str(updates["product"] or "").strip().upper()
+        if p in VALID_PRODUCTS:
+            clean["product"] = p
     merged = {**cur, **clean}
     row = (db.query(StrategyConfig)
              .filter(StrategyConfig.user_id == user_id,

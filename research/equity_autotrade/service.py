@@ -237,14 +237,20 @@ def _live_allowed(user_id: int) -> tuple[bool, str]:
 
 
 # ── broker helpers (live mode) ───────────────────────────────────────
-def _place_live_buy(broker, symbol: str, exchange: str, qty: int, tag: str) -> dict:
+def _product_type(product: str):
+    from core.broker import ProductType
+    return ProductType.CNC if str(product or "").upper() == "CNC" else ProductType.MIS
+
+
+def _place_live_buy(broker, symbol: str, exchange: str, qty: int, tag: str,
+                    product: str = "MIS") -> dict:
     try:
-        from core.broker import Exchange, OrderRequest, OrderSide, OrderType, ProductType
+        from core.broker import Exchange, OrderRequest, OrderSide, OrderType
         req = OrderRequest(
             tradingsymbol=symbol,
             exchange=Exchange.NSE if exchange == "NSE" else Exchange.BSE,
             side=OrderSide.BUY, quantity=int(qty),
-            order_type=OrderType.MARKET, product=ProductType.MIS, tag=tag)
+            order_type=OrderType.MARKET, product=_product_type(product), tag=tag)
         resp = broker.place_order(req)
         oid = getattr(resp, "order_id", None) or (resp or {}).get("order_id")
         if not oid:
@@ -254,14 +260,15 @@ def _place_live_buy(broker, symbol: str, exchange: str, qty: int, tag: str) -> d
         return {"ok": False, "why": str(exc)[:200]}
 
 
-def _place_live_sell(broker, symbol: str, exchange: str, qty: int, tag: str) -> dict:
+def _place_live_sell(broker, symbol: str, exchange: str, qty: int, tag: str,
+                     product: str = "MIS") -> dict:
     try:
-        from core.broker import Exchange, OrderRequest, OrderSide, OrderType, ProductType
+        from core.broker import Exchange, OrderRequest, OrderSide, OrderType
         req = OrderRequest(
             tradingsymbol=symbol,
             exchange=Exchange.NSE if exchange == "NSE" else Exchange.BSE,
             side=OrderSide.SELL, quantity=int(qty),
-            order_type=OrderType.MARKET, product=ProductType.MIS, tag=tag)
+            order_type=OrderType.MARKET, product=_product_type(product), tag=tag)
         resp = broker.place_order(req)
         oid = getattr(resp, "order_id", None) or (resp or {}).get("order_id")
         if not oid:
@@ -280,7 +287,9 @@ def _close_position(db: Session, pos: EquityAutoPosition, broker,
     pos.exit_reason = reason
     if pos.mode == "live" and broker is not None and pos.entry_qty:
         tag = f"EAX{pos.id}"
-        res = _place_live_sell(broker, pos.symbol, pos.exchange, pos.entry_qty, tag)
+        # Honour the product the position was opened with (frozen in the snapshot).
+        prod = (pos.config_snapshot or {}).get("product") or "MIS"
+        res = _place_live_sell(broker, pos.symbol, pos.exchange, pos.entry_qty, tag, prod)
         if res["ok"]:
             pos.exit_order_id = res["order_id"]
             pos.exit_tag = tag
@@ -456,7 +465,8 @@ def _open_paper(db: Session, user_id: int, pref: dict, tick_row: EquityScoreTick
         stop_price=round(price * (1 - float(cfg["stop_pct"]) / 100), 2),
         config_snapshot={k: cfg.get(k) for k in (
             "capital_per_trade", "target_pct", "stop_pct",
-            "entry_score", "exit_score", "squareoff_min", "charges_per_trade")},
+            "entry_score", "exit_score", "squareoff_min", "charges_per_trade",
+            "product")},
     )
     db.add(pos); db.commit()
     _ev(db, pos, "OPENED_PAPER", price=price, qty=qty,
@@ -491,7 +501,8 @@ def _open_live(db: Session, user_id: int, pref: dict, tick_row: EquityScoreTick,
     db.add(pos); db.flush()
     tag = f"EAE{pos.id}"
     pos.entry_tag = tag
-    res = _place_live_buy(broker, pref["symbol"], pref["exchange"], qty, tag)
+    prod = str(cfg.get("product") or "MIS").upper()
+    res = _place_live_buy(broker, pref["symbol"], pref["exchange"], qty, tag, prod)
     if not res["ok"]:
         pos.state = "FAILED"
         pos.note = f"live entry failed: {res.get('why')}"

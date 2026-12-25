@@ -1948,7 +1948,7 @@ function AutoTradeTab({ rows }) {
             {cfg.running ? 'Engine running' : 'Engine paused'}
           </button>
           <div className="text-[11px] text-gray-500">
-            ₹{Number(cfg.capital_per_trade).toLocaleString('en-IN')} per trade · target +{cfg.target_pct}% · stop −{cfg.stop_pct}%
+            ₹{Number(cfg.capital_per_trade).toLocaleString('en-IN')} per trade · {cfg.product || 'MIS'} · target +{cfg.target_pct}% · stop −{cfg.stop_pct}%
             · entry ≥ {cfg.entry_score} · exit &lt; {cfg.exit_score} · EOD {`${Math.floor(cfg.squareoff_min/60).toString().padStart(2,'0')}:${(cfg.squareoff_min%60).toString().padStart(2,'0')}`}
           </div>
           <div className="flex-1" />
@@ -2145,6 +2145,28 @@ function AutoConfig({ cfg, prefs, rows, onSaveCfg, onTogglePref }) {
         <div className="text-sm font-semibold text-gray-100">Engine configuration</div>
         <div className="grid grid-cols-2 gap-2 text-xs text-gray-300">
           <label className="col-span-2">Capital per trade (₹)<div className="mt-1">{num('capital_per_trade')}</div></label>
+          <label className="col-span-2">
+            Order product type
+            <div className="mt-1">
+              <select
+                value={draft.product || 'MIS'}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  setDraft((d) => ({ ...d, product: v }));
+                  onSaveCfg({ product: v });
+                }}
+                className="input-field !py-1 text-xs w-full font-mono"
+              >
+                <option value="MIS">MIS · intraday (auto squared off by broker)</option>
+                <option value="CNC">CNC · delivery (can hold overnight)</option>
+              </select>
+            </div>
+            <div className="text-[10px] text-gray-500 mt-0.5 leading-snug">
+              {draft.product === 'CNC'
+                ? 'CNC: positions settle T+1 and can be held overnight. EOD square-off will still exit at the configured time unless you disable it.'
+                : 'MIS: intraday-only. Zerodha auto-closes any un-squared-off MIS by ~15:20 at market.'}
+            </div>
+          </label>
           <label>Target %<div className="mt-1">{num('target_pct')}</div></label>
           <label>Stop %<div className="mt-1">{num('stop_pct')}</div></label>
           <label>Entry score ≥<div className="mt-1">{num('entry_score')}</div></label>

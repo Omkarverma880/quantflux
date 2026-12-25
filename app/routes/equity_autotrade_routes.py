@@ -44,6 +44,7 @@ class ConfigPayload(BaseModel):
     squareoff_min: int | None = None
     max_open_per_symbol: int | None = None
     max_open_total: int | None = None
+    product: str | None = None
 
 
 @router.get("/config")
