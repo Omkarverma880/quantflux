@@ -2319,9 +2319,11 @@ function StockXRayModal({ row, onClose }) {
                 </span>
               )}
               {divergent && (
-                <span className="text-[10px] px-1.5 py-px rounded border bg-amber-500/15 border-amber-500/50 text-amber-200 flex items-center gap-1 font-semibold">
-                  ⚡ DIVERGENCE
-                </span>
+                <DivergenceTooltip row={row} s={s}>
+                  <span className="text-[10px] px-1.5 py-px rounded border bg-amber-500/15 border-amber-500/50 text-amber-200 flex items-center gap-1 font-semibold cursor-help">
+                    ⚡ DIVERGENCE
+                  </span>
+                </DivergenceTooltip>
               )}
             </div>
           </div>
@@ -2412,6 +2414,85 @@ function StockXRayModal({ row, onClose }) {
         </div>
       </div>
     </div>
+  );
+}
+
+function DivergenceTooltip({ row, s, children }) {
+  const [open, setOpen] = useState(false);
+  const closeTimer = useRef(null);
+
+  const schedClose = () => {
+    if (closeTimer.current) clearTimeout(closeTimer.current);
+    closeTimer.current = setTimeout(() => setOpen(false), 180);
+  };
+  const cancelClose = () => {
+    if (closeTimer.current) { clearTimeout(closeTimer.current); closeTimer.current = null; }
+  };
+  const showNow = () => { cancelClose(); setOpen(true); };
+
+  useEffect(() => () => cancelClose(), []);
+
+  const bullish = s > 0;
+  const priceDown = row.day_change_pct < 0;
+  const dir = bullish && priceDown ? 'bullish positioning under a red tape'
+             : !bullish && !priceDown ? 'bearish positioning under a green tape'
+             : 'score / price disagreement';
+
+  return (
+    <span className="relative inline-block"
+          onMouseEnter={showNow} onMouseLeave={schedClose}
+          onFocus={showNow} onBlur={schedClose}
+          tabIndex={0}>
+      {children}
+      {open && (
+        <span
+          onMouseEnter={cancelClose} onMouseLeave={schedClose}
+          className="absolute left-0 top-full mt-2 z-50 w-[360px] max-w-[88vw]
+                     bg-surface-1 border border-amber-500/50 rounded-lg shadow-2xl
+                     text-left select-text cursor-text
+                     animate-in fade-in zoom-in-95 duration-150"
+          role="tooltip"
+        >
+          {/* Arrow */}
+          <span className="absolute -top-[6px] left-5 w-3 h-3 rotate-45
+                            bg-surface-1 border-l border-t border-amber-500/50" />
+          {/* Body */}
+          <span className="block p-3.5">
+            <span className="flex items-center gap-2 mb-2">
+              <span className="text-sm font-bold text-amber-200">⚡ Divergence setup</span>
+              <span className="text-[10px] text-amber-400/70 uppercase tracking-wider">why this is flagged</span>
+            </span>
+            <span className="block text-[11.5px] text-gray-300 leading-relaxed space-y-2">
+              <span className="block">
+                <strong className="text-gray-100">What it is:</strong>{' '}
+                Score reads <span className={`font-mono font-semibold ${bullish ? 'text-emerald-300' : 'text-red-300'}`}>
+                {bullish ? `+${s}` : s} ({bullish ? 'bullish' : 'bearish'})
+                </span> while today's price is{' '}
+                <span className={`font-mono font-semibold ${row.day_change_pct > 0 ? 'text-emerald-300' : 'text-red-300'}`}>
+                {row.day_change_pct > 0 ? '+' : ''}{row.day_change_pct?.toFixed(2)}%
+                </span>. {dir.charAt(0).toUpperCase() + dir.slice(1)}.
+              </span>
+              <span className="block">
+                <strong className="text-gray-100">What it means:</strong>{' '}
+                Positioning (delivery, institutional footprint, order-book pressure)
+                {' '}is leaning one way while price action is going the other. Either someone
+                is quietly accumulating / distributing under cover of the opposite tape, or
+                the score is lagging the move already in progress.
+              </span>
+              <span className="block">
+                <strong className="text-gray-100">How to use it:</strong>{' '}
+                Not a buy / sell signal by itself. Pull up the chart, check news,
+                look at which components are holding the score where it is. Classic
+                divergence often precedes a reversal when the current tape exhausts.
+              </span>
+              <span className="block text-[10.5px] text-amber-300/80 italic pt-1 border-t border-surface-3">
+                Trigger: score {bullish ? '≥ +12' : '≤ −12'} AND |day %| &gt; 0.5% in the opposite direction.
+              </span>
+            </span>
+          </span>
+        </span>
+      )}
+    </span>
   );
 }
 
