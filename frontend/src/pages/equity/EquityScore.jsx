@@ -2248,8 +2248,9 @@ function AutoConfig({ cfg, prefs, rows, onSaveCfg, onTogglePref }) {
 function StockXRayModal({ row, onClose }) {
   const [history, setHistory] = useState(null);
   const [sessionStats, setSessionStats] = useState(null);
+  const [details, setDetails] = useState(null);
 
-  // Load today's session history for the mini-chart + stats
+  // Load today's session history + session stats + live stock details
   useEffect(() => {
     if (!row) return undefined;
     let alive = true;
@@ -2257,13 +2258,15 @@ function StockXRayModal({ row, onClose }) {
     Promise.all([
       api.eqxHistory(row.symbol, today),
       api.eqxTapeSessionStats(row.symbol, today),
-    ]).then(([h, s]) => {
+      api.eqxStockDetails(row.symbol, row.exchange || 'NSE'),
+    ]).then(([h, s, d]) => {
       if (!alive) return;
       if (h?.status === 'ok') setHistory(h);
       if (s?.status === 'ok') setSessionStats(s);
+      if (d?.status === 'ok') setDetails(d);
     }).catch(() => {});
     return () => { alive = false; };
-  }, [row?.symbol]);
+  }, [row?.symbol, row?.exchange]);
 
   // Esc to close + body-scroll lock
   useEffect(() => {
@@ -2333,19 +2336,39 @@ function StockXRayModal({ row, onClose }) {
 
         {/* body */}
         <div className="flex-1 overflow-y-auto">
-          {/* hero row — big gauge + price + label */}
+          {/* hero row — big gauge + two rows of stats on the right */}
           <div className="px-5 py-4 border-b border-surface-3 bg-gradient-to-br from-surface-2/50 to-transparent">
-            <div className="grid grid-cols-1 md:grid-cols-[auto_1fr] gap-5 items-center">
-              <div className="flex items-center justify-center md:justify-start">
+            <div className="grid grid-cols-1 md:grid-cols-[auto_1fr] gap-5 items-stretch">
+              <div className="flex items-center justify-center md:items-start md:justify-start">
                 <ScoreGauge score={s} />
               </div>
-              <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-                <HeroStat label="Signal" value={row.label || 'Unavailable'} tone="label" labelName={row.label} />
-                <HeroStat label="Last price" value={priceFmt(row.last_price)} />
-                <HeroStat label="Day" value={pctFmt(row.day_change_pct)}
-                          tone={row.day_change_pct > 0 ? 'bull' : row.day_change_pct < 0 ? 'bear' : 'neutral'} />
-                <HeroStat label="Signals present"
-                          value={`${(row.components || []).filter((c) => !c.skipped).length}/${(row.components || []).length}`} />
+              <div className="flex flex-col gap-2.5">
+                {/* top row — snapshot */}
+                <div className="grid grid-cols-2 md:grid-cols-4 gap-2.5">
+                  <HeroStat label="Signal" value={row.label || 'Unavailable'} tone="label" labelName={row.label} />
+                  <HeroStat label="Last price" value={priceFmt(row.last_price)} />
+                  <HeroStat label="Day" value={pctFmt(row.day_change_pct)}
+                            tone={row.day_change_pct > 0 ? 'bull' : row.day_change_pct < 0 ? 'bear' : 'neutral'} />
+                  <HeroStat label="Signals" sub="7 total"
+                            value={`${(row.components || []).filter((c) => !c.skipped).length}/${(row.components || []).length}`} />
+                </div>
+                {/* bottom row — prev-day context + VWAPs */}
+                <div className="grid grid-cols-2 md:grid-cols-4 gap-2.5">
+                  <PrevOhlcTile prev={details?.prev_day} />
+                  <HeroStat small label="Today VWAP"
+                            value={details?.today?.vwap != null ? priceFmt(details.today.vwap) : '—'}
+                            tone={details?.today?.vwap != null && details?.today?.last_price != null
+                                   ? (details.today.last_price > details.today.vwap ? 'bull' : 'bear') : 'neutral'}
+                            sub={details?.today?.vwap != null && details?.today?.last_price != null
+                                  ? (details.today.last_price > details.today.vwap ? 'LTP above VWAP' : 'LTP below VWAP')
+                                  : null} />
+                  <HeroStat small label="Prev VWAP"
+                            value={details?.prev_day?.vwap != null ? priceFmt(details.prev_day.vwap) : '—'}
+                            sub="(H+L+C)/3 proxy" />
+                  <HeroStat small label="Prev close"
+                            value={details?.prev_day?.close != null ? priceFmt(details.prev_day.close) : '—'}
+                            sub={details?.prev_day?.date || null} />
+                </div>
               </div>
             </div>
           </div>
@@ -2376,9 +2399,8 @@ function StockXRayModal({ row, onClose }) {
             </div>
           )}
 
-          {/* full component breakdown */}
+          {/* full component breakdown — ComponentBreakdown carries its own header */}
           <div className="px-5 py-4">
-            <div className="text-[10px] text-gray-500 uppercase tracking-wider mb-3">Component breakdown</div>
             <ComponentBreakdown components={row.components || []} />
           </div>
         </div>
@@ -2389,6 +2411,27 @@ function StockXRayModal({ row, onClose }) {
           <button onClick={onClose} className="btn-secondary !py-1 !px-3 text-xs">Done</button>
         </div>
       </div>
+    </div>
+  );
+}
+
+function PrevOhlcTile({ prev }) {
+  const has = prev && (prev.open != null || prev.high != null || prev.low != null || prev.close != null);
+  const cell = (v) => v != null ? Number(v).toFixed(2) : '—';
+  return (
+    <div className="bg-surface-1 border border-surface-3 rounded-lg px-3 py-1.5">
+      <div className="text-[9.5px] text-gray-500 uppercase tracking-wider">Prev day OHLC</div>
+      {has ? (
+        <div className="grid grid-cols-2 gap-x-2 gap-y-0 font-mono text-[11px] mt-0.5">
+          <span className="text-gray-500">O</span><span className="text-gray-200 text-right">{cell(prev.open)}</span>
+          <span className="text-gray-500">H</span><span className="text-emerald-400 text-right">{cell(prev.high)}</span>
+          <span className="text-gray-500">L</span><span className="text-red-400 text-right">{cell(prev.low)}</span>
+          <span className="text-gray-500">C</span><span className="text-gray-200 text-right">{cell(prev.close)}</span>
+        </div>
+      ) : (
+        <div className="text-sm font-mono text-gray-500 mt-0.5">—</div>
+      )}
+      {prev?.date && <div className="text-[9.5px] text-gray-500 font-mono mt-0.5">{prev.date}</div>}
     </div>
   );
 }

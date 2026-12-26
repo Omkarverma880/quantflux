@@ -904,6 +904,7 @@ export const api = {
   eqxWatchUnlock: (pin) => request('/equity-score/watchlist/unlock', { method: 'POST', body: JSON.stringify({ pin }) }),
   eqxWatchChangePin: (oldPin, newPin) => request('/equity-score/watchlist/change-pin', { method: 'POST', body: JSON.stringify({ old_pin: oldPin, new_pin: newPin }) }),
   eqxTapeSessionStats: (symbol, day) => request(`/equity-score/tape/session-stats?symbol=${encodeURIComponent(symbol)}${day ? `&day=${encodeURIComponent(day)}` : ''}`),
+  eqxStockDetails: (symbol, exchange = 'NSE') => request(`/equity-score/stock-details?symbol=${encodeURIComponent(symbol)}&exchange=${encodeURIComponent(exchange)}`),
 
   // Equity Auto Trade — paper/live cash intraday, driven by X-Ray scores
   eatConfigGet: () => request('/equity-autotrade/config'),

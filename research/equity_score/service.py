@@ -365,6 +365,81 @@ def history(db, user_id: int, symbol: str, day: Optional[date] = None) -> dict:
             "rows": [_row_to_dict(r) for r in rows]}
 
 
+def stock_details(db, user_id: int, broker, symbol: str,
+                  exchange: str = "NSE") -> dict:
+    """Live quote snapshot + previous-day context for the X-Ray modal.
+
+    Shape:
+        {today: {open, high, low, prev_close, vwap, last_price, volume},
+         prev_day: {open, high, low, close, vwap, volume, date},
+         avg_volume_20d: float}
+
+    Previous-day VWAP uses the typical price (H+L+C)/3 — a cheap and
+    well-understood proxy. Labelled honestly on the UI.
+    """
+    sym = (symbol or "").strip().upper()
+    exch = (exchange or "NSE").strip().upper()
+    out = {
+        "symbol": sym, "exchange": exch,
+        "today": {"open": None, "high": None, "low": None, "prev_close": None,
+                  "vwap": None, "last_price": None, "volume": None},
+        "prev_day": {"open": None, "high": None, "low": None, "close": None,
+                     "vwap": None, "volume": None, "date": None},
+        "avg_volume_20d": None,
+    }
+    if broker is None:
+        return out
+
+    def _num(v):
+        try:
+            return float(v) if v is not None else None
+        except (TypeError, ValueError):
+            return None
+
+    key = f"{exch}:{sym}"
+    try:
+        q = broker.get_quote([key]) or {}
+        qrow = q.get(key) or {}
+        ohlc = qrow.get("ohlc") or {}
+        out["today"]["open"] = _num(ohlc.get("open"))
+        out["today"]["high"] = _num(ohlc.get("high"))
+        out["today"]["low"] = _num(ohlc.get("low"))
+        out["today"]["prev_close"] = _num(ohlc.get("close"))
+        out["today"]["last_price"] = _num(qrow.get("last_price"))
+        out["today"]["volume"] = _num(qrow.get("volume"))
+        out["today"]["vwap"] = _num(qrow.get("average_price"))
+    except Exception as exc:
+        logger.debug("stock_details quote failed for %s: %s", sym, exc)
+
+    try:
+        from datetime import timedelta
+        from research.equity_score.history import CACHE as HISTORY
+        today = now_ist().date()
+        tok = HISTORY.token(broker, exch, sym)
+        if tok:
+            bars = broker.get_historical_data(
+                tok, today - timedelta(days=15), today - timedelta(days=1),
+                "day", oi=False) or []
+            if bars:
+                last = bars[-1]
+                d = last.get("date")
+                out["prev_day"]["date"] = str(d)[:10] if d else None
+                out["prev_day"]["open"] = _num(last.get("open"))
+                out["prev_day"]["high"] = _num(last.get("high"))
+                out["prev_day"]["low"] = _num(last.get("low"))
+                out["prev_day"]["close"] = _num(last.get("close"))
+                out["prev_day"]["volume"] = _num(last.get("volume"))
+                hi, lo, cl = (out["prev_day"]["high"], out["prev_day"]["low"],
+                              out["prev_day"]["close"])
+                if hi and lo and cl:
+                    out["prev_day"]["vwap"] = round((hi + lo + cl) / 3.0, 2)
+        daily = HISTORY.get(broker, exch, sym, today)
+        out["avg_volume_20d"] = daily.get("avg_volume_20d")
+    except Exception as exc:
+        logger.debug("stock_details history failed for %s: %s", sym, exc)
+    return out
+
+
 def tape_session_stats(db, user_id: int, symbol: str,
                        day: Optional[date] = None) -> dict:
     """Headline metrics for a single session's tape — powers the Bias Tape view.

@@ -236,6 +236,15 @@ def _parse_day(s: Optional[str], name: str):
         raise HTTPException(status_code=400, detail=f"{name} must be YYYY-MM-DD")
 
 
+@router.get("/stock-details")
+async def stock_details(symbol: str, exchange: str = "NSE",
+                        user_id: int = Depends(login_required),
+                        db: Session = Depends(get_db)):
+    broker = _broker_for(db, user_id)
+    return {"status": "ok",
+            **SV.stock_details(db, user_id, broker, symbol, exchange=exchange)}
+
+
 @router.get("/tape/session-stats")
 async def tape_session_stats(symbol: str, day: Optional[str] = None,
                              user_id: int = Depends(login_required),
