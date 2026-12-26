@@ -365,6 +365,32 @@ def history(db, user_id: int, symbol: str, day: Optional[date] = None) -> dict:
             "rows": [_row_to_dict(r) for r in rows]}
 
 
+# ── stock_details cache ──────────────────────────────────────────────
+# Prev-day OHLC / VWAP / volume don't change through the trading day, so we
+# cache them keyed by (symbol, exchange, today's date). First modal open of
+# the day fetches; every later open in the same session is ~zero-cost. Today's
+# live quote (LTP, session VWAP) is deliberately NOT cached — that part must
+# stay fresh. Cache is trimmed to keep only yesterday's and today's entries.
+_details_prev_cache: dict[tuple[str, str, date], dict] = {}
+_details_cache_lock = threading.Lock()
+
+
+def _cache_get_prev(sym: str, exch: str, day: date) -> Optional[dict]:
+    with _details_cache_lock:
+        return _details_prev_cache.get((sym, exch, day))
+
+
+def _cache_put_prev(sym: str, exch: str, day: date, payload: dict) -> None:
+    with _details_cache_lock:
+        _details_prev_cache[(sym, exch, day)] = dict(payload)
+        # Prune — keep only today's and yesterday's entries so the dict
+        # never grows unbounded.
+        keep_days = {day, day - timedelta(days=1)}
+        stale = [k for k in _details_prev_cache if k[2] not in keep_days]
+        for k in stale:
+            _details_prev_cache.pop(k, None)
+
+
 def stock_details(db, user_id: int, broker, symbol: str,
                   exchange: str = "NSE") -> dict:
     """Live quote snapshot + previous-day context for the X-Ray modal.
@@ -376,9 +402,15 @@ def stock_details(db, user_id: int, broker, symbol: str,
 
     Previous-day VWAP uses the typical price (H+L+C)/3 — a cheap and
     well-understood proxy. Labelled honestly on the UI.
+
+    Caching:
+      * ``prev_day`` and ``avg_volume_20d`` are cached per-(symbol, exch, date)
+        for the whole session — fetched once, served instantly thereafter.
+      * ``today`` (live quote) is always a fresh broker call.
     """
     sym = (symbol or "").strip().upper()
     exch = (exchange or "NSE").strip().upper()
+    today = now_ist().date()
     out = {
         "symbol": sym, "exchange": exch,
         "today": {"open": None, "high": None, "low": None, "prev_close": None,
@@ -386,6 +418,7 @@ def stock_details(db, user_id: int, broker, symbol: str,
         "prev_day": {"open": None, "high": None, "low": None, "close": None,
                      "vwap": None, "volume": None, "date": None},
         "avg_volume_20d": None,
+        "prev_cached": False,
     }
     if broker is None:
         return out
@@ -396,6 +429,7 @@ def stock_details(db, user_id: int, broker, symbol: str,
         except (TypeError, ValueError):
             return None
 
+    # ── TODAY: always fresh ─────────────────────────────────────────
     key = f"{exch}:{sym}"
     try:
         q = broker.get_quote([key]) or {}
@@ -411,10 +445,16 @@ def stock_details(db, user_id: int, broker, symbol: str,
     except Exception as exc:
         logger.debug("stock_details quote failed for %s: %s", sym, exc)
 
+    # ── PREV DAY + avg vol: cached per-(sym, exch, day) ─────────────
+    cached = _cache_get_prev(sym, exch, today)
+    if cached is not None:
+        out["prev_day"] = dict(cached["prev_day"])
+        out["avg_volume_20d"] = cached.get("avg_volume_20d")
+        out["prev_cached"] = True
+        return out
+
     try:
-        from datetime import timedelta
         from research.equity_score.history import CACHE as HISTORY
-        today = now_ist().date()
         tok = HISTORY.token(broker, exch, sym)
         if tok:
             bars = broker.get_historical_data(
@@ -437,6 +477,14 @@ def stock_details(db, user_id: int, broker, symbol: str,
         out["avg_volume_20d"] = daily.get("avg_volume_20d")
     except Exception as exc:
         logger.debug("stock_details history failed for %s: %s", sym, exc)
+
+    # Only store in cache if we actually got prev-day data — avoid caching
+    # a transient failure as a permanent blank.
+    if any(out["prev_day"].get(k) is not None for k in ("open", "high", "low", "close")):
+        _cache_put_prev(sym, exch, today, {
+            "prev_day": dict(out["prev_day"]),
+            "avg_volume_20d": out["avg_volume_20d"],
+        })
     return out
 
 
