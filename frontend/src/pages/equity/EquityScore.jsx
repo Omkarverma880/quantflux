@@ -2116,49 +2116,87 @@ function AutoLedger({ ledger }) {
 function AutoConfig({ cfg, prefs, rows, onSaveCfg, onTogglePref }) {
   const [draft, setDraft] = useState(cfg);
   useEffect(() => { setDraft(cfg); }, [cfg]);
+  const [justSaved, setJustSaved] = useState(null);     // field key that just saved
+  const savedTimer = useRef(null);
+  const flashSaved = (k) => {
+    if (savedTimer.current) clearTimeout(savedTimer.current);
+    setJustSaved(k);
+    savedTimer.current = setTimeout(() => setJustSaved(null), 1400);
+  };
+  const saveField = (k, value) => { onSaveCfg({ [k]: value }); flashSaved(k); };
+  useEffect(() => () => savedTimer.current && clearTimeout(savedTimer.current), []);
+
   const num = (k) => (
-    <input type="number" value={draft[k] ?? ''}
-           onChange={(e) => setDraft((d) => ({...d, [k]: e.target.value === '' ? null : Number(e.target.value)}))}
-           onBlur={() => onSaveCfg({ [k]: draft[k] })}
-           className="input-field !py-1 text-xs w-full font-mono" />
+    <div className="relative">
+      <input type="number" value={draft[k] ?? ''}
+             onChange={(e) => setDraft((d) => ({...d, [k]: e.target.value === '' ? null : Number(e.target.value)}))}
+             onBlur={() => saveField(k, draft[k])}
+             className={`input-field !py-1 text-xs w-full font-mono ${
+               justSaved === k ? '!border-emerald-500/60 ring-1 ring-emerald-500/20' : ''}`} />
+      {justSaved === k && (
+        <span className="absolute right-1.5 top-1/2 -translate-y-1/2 text-[9.5px] text-emerald-400 font-semibold pointer-events-none">
+          ✓ saved
+        </span>
+      )}
+    </div>
   );
   const timeMM = (k) => {
     const v = draft[k] || 0;
     const hh = Math.floor(v/60).toString().padStart(2,'0');
     const mm = (v%60).toString().padStart(2,'0');
     return (
-      <input type="time" value={`${hh}:${mm}`}
-             onChange={(e) => {
-               const [H,M] = e.target.value.split(':').map(Number);
-               const n = H*60 + M;
-               setDraft((d) => ({...d, [k]: n}));
-               onSaveCfg({ [k]: n });
-             }}
-             className="input-field !py-1 text-xs w-full font-mono" />
+      <div className="relative">
+        <input type="time" value={`${hh}:${mm}`}
+               onChange={(e) => {
+                 const [H,M] = e.target.value.split(':').map(Number);
+                 const n = H*60 + M;
+                 setDraft((d) => ({...d, [k]: n}));
+                 saveField(k, n);
+               }}
+               className={`input-field !py-1 text-xs w-full font-mono ${
+                 justSaved === k ? '!border-emerald-500/60 ring-1 ring-emerald-500/20' : ''}`} />
+        {justSaved === k && (
+          <span className="absolute right-6 top-1/2 -translate-y-1/2 text-[9.5px] text-emerald-400 font-semibold pointer-events-none">
+            ✓ saved
+          </span>
+        )}
+      </div>
     );
   };
   return (
     <div className="grid lg:grid-cols-[360px_1fr] gap-4">
       {/* Config */}
       <div className="card p-4 space-y-3">
-        <div className="text-sm font-semibold text-gray-100">Engine configuration</div>
+        <div className="flex items-center gap-2">
+          <div className="text-sm font-semibold text-gray-100">Engine configuration</div>
+          <span className="text-[9.5px] px-1.5 py-0.5 rounded border bg-emerald-500/10 border-emerald-500/40 text-emerald-300 font-semibold flex items-center gap-0.5"
+                title="Every change is persisted automatically — no Save button needed.">
+            ⚡ AUTO-SAVE
+          </span>
+        </div>
         <div className="grid grid-cols-2 gap-2 text-xs text-gray-300">
           <label className="col-span-2">Capital per trade (₹)<div className="mt-1">{num('capital_per_trade')}</div></label>
           <label className="col-span-2">
             Order product type
-            <div className="mt-1">
+            <div className="mt-1 relative">
               <select
                 value={draft.product || 'MIS'}
                 onChange={(e) => {
                   const v = e.target.value;
                   setDraft((d) => ({ ...d, product: v }));
-                  onSaveCfg({ product: v });
+                  saveField('product', v);
                 }}
-                className="input-field !py-1 text-xs w-full font-mono"
+                className={`input-field !py-1 text-xs w-full font-mono ${
+                  justSaved === 'product' ? '!border-emerald-500/60 ring-1 ring-emerald-500/20' : ''}`}
               >
                 <option value="MIS">MIS · intraday (auto squared off by broker)</option>
                 <option value="CNC">CNC · delivery (can hold overnight)</option>
               </select>
+              {justSaved === 'product' && (
+                <span className="absolute right-7 top-1/2 -translate-y-1/2 text-[9.5px] text-emerald-400 font-semibold pointer-events-none">
+                  ✓ saved
+                </span>
+              )}
             </div>
             <div className="text-[10px] text-gray-500 mt-0.5 leading-snug">
               {draft.product === 'CNC'
@@ -2178,7 +2216,10 @@ function AutoConfig({ cfg, prefs, rows, onSaveCfg, onTogglePref }) {
           <label>Max open total<div className="mt-1">{num('max_open_total')}</div></label>
         </div>
         <p className="text-[10.5px] text-gray-500 leading-snug">
-          Saves automatically when a field loses focus. Changes apply to the next tick.
+          <span className="text-emerald-400">●</span>{' '}
+          <strong className="text-gray-300">No save button needed</strong> — number fields persist when you click out,
+          dropdowns and time pickers save instantly. Each save flashes a green <span className="text-emerald-400">✓ saved</span> on the field and a toast at the top.
+          Changes apply to the next tick.
         </p>
       </div>
 
