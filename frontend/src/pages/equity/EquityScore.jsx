@@ -55,7 +55,7 @@ export default function EquityScore() {
   const [refreshing, setRefreshing] = useState(false);
   const [err, setErr] = useState('');
   const [msg, setMsg] = useState('');
-  const [expanded, setExpanded] = useState(null);           // symbol whose breakdown is open
+  const [xrayModal, setXrayModal] = useState(null);         // row whose X-Ray modal is open
   const [adding, setAdding] = useState(false);
   const [symInput, setSymInput] = useState('');
   const [exchInput, setExchInput] = useState('NSE');
@@ -352,6 +352,12 @@ export default function EquityScore() {
 
       {/* ── manual drawer (right-side, opens on demand only) ─ */}
       <HelpDrawer open={helpOpen} onClose={() => setHelpOpen(false)} />
+      {xrayModal && (
+        <StockXRayModal
+          row={rows.find((r) => r.symbol === xrayModal) || null}
+          onClose={() => setXrayModal(null)}
+        />
+      )}
       {pinPrompt && (
         <PinPrompt
           title={pinPrompt.title}
@@ -617,8 +623,7 @@ export default function EquityScore() {
                 <ScoreCard
                   key={`${r.exchange}:${r.symbol}`}
                   row={r}
-                  expanded={expanded === r.symbol}
-                  onToggle={() => setExpanded((p) => p === r.symbol ? null : r.symbol)}
+                  onOpenXRay={() => setXrayModal(r.symbol)}
                 />
               ))}
             </div>
@@ -668,7 +673,7 @@ function StatTile({ label, value, hint, tone = 'off', icon, onClick, clickHint }
   );
 }
 
-function ScoreCard({ row, expanded, onToggle }) {
+function ScoreCard({ row, onOpenXRay }) {
   const s = row.score;
   const label = row.label;
   const paused = row.enabled === false;
@@ -756,19 +761,13 @@ function ScoreCard({ row, expanded, onToggle }) {
               : `${presentCount}/${(row.components || []).length} signals present`}
           </span>
           <button
-            onClick={onToggle}
+            onClick={onOpenXRay}
             className="text-brand-400 hover:text-brand-300 font-medium"
           >
-            {expanded ? 'Hide' : 'Why?'}
+            Why?
           </button>
         </div>
       </div>
-
-      {expanded && (
-        <div className="border-t border-surface-3 bg-surface-1/60 px-3.5 py-3">
-          <ComponentBreakdown components={row.components || []} />
-        </div>
-      )}
     </div>
   );
 }
@@ -2244,6 +2243,182 @@ function AutoConfig({ cfg, prefs, rows, onSaveCfg, onTogglePref }) {
       </div>
     </div>
   );
+}
+
+function StockXRayModal({ row, onClose }) {
+  const [history, setHistory] = useState(null);
+  const [sessionStats, setSessionStats] = useState(null);
+
+  // Load today's session history for the mini-chart + stats
+  useEffect(() => {
+    if (!row) return undefined;
+    let alive = true;
+    const today = todayIso();
+    Promise.all([
+      api.eqxHistory(row.symbol, today),
+      api.eqxTapeSessionStats(row.symbol, today),
+    ]).then(([h, s]) => {
+      if (!alive) return;
+      if (h?.status === 'ok') setHistory(h);
+      if (s?.status === 'ok') setSessionStats(s);
+    }).catch(() => {});
+    return () => { alive = false; };
+  }, [row?.symbol]);
+
+  // Esc to close + body-scroll lock
+  useEffect(() => {
+    const onKey = (e) => { if (e.key === 'Escape') onClose(); };
+    window.addEventListener('keydown', onKey);
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => { window.removeEventListener('keydown', onKey); document.body.style.overflow = prev; };
+  }, [onClose]);
+
+  if (!row) return null;
+
+  const s = row.score;
+  const paused = row.enabled === false;
+  const delta = row.score_delta_10m;
+  const divergent = (s != null && row.day_change_pct != null && (
+    (s >= 12 && row.day_change_pct < -0.5) ||
+    (s <= -12 && row.day_change_pct > 0.5)
+  ));
+  const st = sessionStats?.stats;
+  const bars = history?.rows || [];
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+      {/* backdrop */}
+      <div onClick={onClose}
+           className="absolute inset-0 bg-black/70 backdrop-blur-sm" />
+      {/* dialog */}
+      <div className="relative w-full max-w-5xl max-h-[92vh] overflow-hidden flex flex-col
+                      bg-surface-1 border border-surface-3 rounded-xl shadow-[0_0_60px_rgba(0,0,0,0.7)]"
+           role="dialog" aria-modal="true">
+        {/* header */}
+        <div className="px-5 py-3 border-b border-surface-3 bg-gradient-to-r from-brand-500/10 to-transparent flex items-center gap-3">
+          <Activity className="w-5 h-5 text-brand-400 shrink-0" />
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-2 flex-wrap">
+              <h3 className="font-bold text-gray-100 text-lg font-mono">{row.symbol}</h3>
+              <span className="text-[11px] text-gray-500 font-mono">{row.exchange}</span>
+              {row.display_name && <span className="text-xs text-gray-400 truncate">· {row.display_name}</span>}
+              {paused && (
+                <span className="text-[10px] px-1.5 py-px rounded border bg-gray-500/15 border-gray-500/40 text-gray-300 flex items-center gap-1">
+                  <EyeOff className="w-2.5 h-2.5" /> PAUSED
+                </span>
+              )}
+              {delta != null && Math.abs(delta) >= 1 && (
+                <span className={`text-[10px] font-mono px-1.5 py-px rounded border ${
+                  delta > 0 ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                            : 'bg-red-500/10 border-red-500/30 text-red-300'}`}>
+                  {delta > 0 ? '↑' : '↓'}Δ{delta > 0 ? '+' : ''}{delta} last 10m
+                </span>
+              )}
+              {divergent && (
+                <span className="text-[10px] px-1.5 py-px rounded border bg-amber-500/15 border-amber-500/50 text-amber-200 flex items-center gap-1 font-semibold">
+                  ⚡ DIVERGENCE
+                </span>
+              )}
+            </div>
+          </div>
+          <button onClick={onClose}
+                  className="p-1.5 rounded hover:bg-surface-3 text-gray-400 hover:text-white shrink-0"
+                  title="Close (Esc)" aria-label="Close X-Ray">
+            <svg xmlns="http://www.w3.org/2000/svg" className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+              <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+            </svg>
+          </button>
+        </div>
+
+        {/* body */}
+        <div className="flex-1 overflow-y-auto">
+          {/* hero row — big gauge + price + label */}
+          <div className="px-5 py-4 border-b border-surface-3 bg-gradient-to-br from-surface-2/50 to-transparent">
+            <div className="grid grid-cols-1 md:grid-cols-[auto_1fr] gap-5 items-center">
+              <div className="flex items-center justify-center md:justify-start">
+                <ScoreGauge score={s} />
+              </div>
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                <HeroStat label="Signal" value={row.label || 'Unavailable'} tone="label" labelName={row.label} />
+                <HeroStat label="Last price" value={priceFmt(row.last_price)} />
+                <HeroStat label="Day" value={pctFmt(row.day_change_pct)}
+                          tone={row.day_change_pct > 0 ? 'bull' : row.day_change_pct < 0 ? 'bear' : 'neutral'} />
+                <HeroStat label="Signals present"
+                          value={`${(row.components || []).filter((c) => !c.skipped).length}/${(row.components || []).length}`} />
+              </div>
+            </div>
+          </div>
+
+          {/* session summary (if available) */}
+          {st && (
+            <div className="px-5 py-3 border-b border-surface-3">
+              <div className="text-[10px] text-gray-500 uppercase tracking-wider mb-2">Today's session</div>
+              <div className="grid grid-cols-3 md:grid-cols-6 gap-2">
+                <HeroStat small label="Opened" value={formatScore(st.opened_at)} tone="score" scoreVal={st.opened_at} sub={st.opened_at_time}/>
+                <HeroStat small label="High"   value={formatScore(st.high)}      tone="score" scoreVal={st.high}      sub={st.high_time}/>
+                <HeroStat small label="Low"    value={formatScore(st.low)}       tone="score" scoreVal={st.low}       sub={st.low_time}/>
+                <HeroStat small label="Average" value={formatScore(st.average)}  tone="score" scoreVal={st.average}/>
+                <HeroStat small label="Flips"   value={st.flips == null ? '—' : st.flips}
+                          sub={st.flips === 0 ? 'no crossings' : 'crossed zero'}/>
+                <HeroStat small label="Price move"
+                          value={st.price_move_pct == null ? '—' : `${st.price_move_pct > 0 ? '+' : ''}${st.price_move_pct}%`}
+                          tone={st.price_move_pct > 0 ? 'bull' : st.price_move_pct < 0 ? 'bear' : 'neutral'}/>
+              </div>
+            </div>
+          )}
+
+          {/* mini chart — score over today */}
+          {bars.length > 1 && (
+            <div className="px-5 py-3 border-b border-surface-3">
+              <div className="text-[10px] text-gray-500 uppercase tracking-wider mb-2">Score through today</div>
+              <TapeChart rows={bars} />
+            </div>
+          )}
+
+          {/* full component breakdown */}
+          <div className="px-5 py-4">
+            <div className="text-[10px] text-gray-500 uppercase tracking-wider mb-3">Component breakdown</div>
+            <ComponentBreakdown components={row.components || []} />
+          </div>
+        </div>
+
+        {/* footer */}
+        <div className="px-5 py-2.5 border-t border-surface-3 flex items-center justify-between text-[11px] text-gray-500">
+          <span>Press <kbd className="px-1.5 py-0.5 rounded bg-surface-2 border border-surface-3 text-gray-300 font-mono">Esc</kbd> to close</span>
+          <button onClick={onClose} className="btn-secondary !py-1 !px-3 text-xs">Done</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function HeroStat({ label, value, tone, labelName, scoreVal, sub, small }) {
+  let txt = 'text-gray-200';
+  if (tone === 'bull') txt = 'text-emerald-400';
+  else if (tone === 'bear') txt = 'text-red-400';
+  else if (tone === 'neutral') txt = 'text-gray-300';
+  else if (tone === 'score' && scoreVal != null) {
+    txt = scoreVal >= 12 ? 'text-emerald-400' : scoreVal <= -12 ? 'text-red-400' : 'text-gray-300';
+  }
+  return (
+    <div className={`bg-surface-1 border border-surface-3 rounded-lg px-3 ${small ? 'py-1.5' : 'py-2'}`}>
+      <div className="text-[9.5px] text-gray-500 uppercase tracking-wider">{label}</div>
+      {tone === 'label' ? (
+        <span className={`inline-block mt-0.5 text-[11px] px-2 py-0.5 rounded border ${labelClass(labelName)}`}>
+          {value}
+        </span>
+      ) : (
+        <div className={`${small ? 'text-sm' : 'text-lg'} font-mono font-bold leading-tight ${txt}`}>{value}</div>
+      )}
+      {sub && <div className="text-[9.5px] text-gray-500 font-mono mt-0.5">{sub}</div>}
+    </div>
+  );
+}
+
+function formatScore(v) {
+  if (v == null) return '—';
+  return v > 0 ? `+${v}` : v.toString();
 }
 
 function BreadthStrip({ rows }) {
